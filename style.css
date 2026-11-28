@@ -1,0 +1,8 @@
+/* The Text Fix icon in the row of tools under Generate. The page script gives the button
+   the classes and the measured look of a tool button the host made itself, so only the
+   drawing inside is sized here. */
+.textfix-tool-btn svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+}

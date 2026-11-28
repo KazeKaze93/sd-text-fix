@@ -1,0 +1,5 @@
+# What the ComfyUI registry archive leaves out (.gitignore syntax). The node needs the Python
+# package and fonts/; the rest is for the A1111 family.
+scripts/
+javascript/
+style.css

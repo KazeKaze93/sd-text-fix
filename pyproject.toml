@@ -1,0 +1,14 @@
+[project]
+name = "sd-text-fix"
+description = "Replaces the gibberish text an image model draws on clothes, signs and equipment: finds it, erases it and writes your text in its place."
+version = "0.2.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = ["numpy", "opencv-python", "Pillow>=9.2"]
+classifiers = [
+    "Operating System :: OS Independent",
+]
+
+[tool.comfy]
+PublisherId = "kaze"
+DisplayName = "Text Fix"
