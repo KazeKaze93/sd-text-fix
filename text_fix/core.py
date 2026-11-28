@@ -6,7 +6,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 
 class Selection(object):
@@ -321,13 +321,22 @@ def find_all(rgb, limit=12):
             if not 0.08 <= cover <= 0.75:
                 continue
             solid = float(np.mean(area[group] / (mine[:, 2] * mine[:, 3])))
-            if solid > 0.85:
-                continue  # blocks, not letters
+            if solid > 0.85 or solid < 0.18:
+                continue  # blocks, or bits of a thin outline: not letters
+            if (mine[:, 2] > 4 * tall).any():
+                continue  # a long stroke among them: an edge of something
+            # Letters of one line are written with one pen: their strokes are equally thick.
+            depth = cv2.distanceTransform(letters.astype(np.uint8), cv2.DIST_L2, 3)
+            inside = labels[y0:y1, x0:x1][letters]
+            sums = np.bincount(inside, weights=depth[letters], minlength=count)[group]
+            strokes = sums / area[group]
+            if tall >= 16 and np.std(strokes) > 0.35 * np.mean(strokes):
+                continue  # (in tiny text the strokes are a pixel or two: too coarse to compare)
             full = np.zeros((height, width), bool)
             full[y0:y1, x0:x1] = letters
             contrast = _contrast(gray, full, mine)
-            if contrast < 45:
-                continue
+            if contrast < (45 if len(group) >= 4 else 90):
+                continue  # three marks in a row are text only when they stand out strongly
             selection = _selection(rgb, full, light)
             selection.score = contrast * np.sqrt(len(group))
             found.append(selection)
@@ -352,70 +361,215 @@ def erase(rgb, selection):
     """Paint the letters over with what surrounds them."""
     tall = selection.height()
     grow = int(max(2, round(0.12 * tall)))
-    mask = selection.mask.astype(np.uint8)
-    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
+    letters = selection.mask
+    mask = cv2.dilate(letters.astype(np.uint8),
+                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
     ys, xs = np.nonzero(mask)
     pad = grow * 6 + 8
     y0, y1 = max(0, ys.min() - pad), min(rgb.shape[0], ys.max() + pad + 1)
     x0, x1 = max(0, xs.min() - pad), min(rgb.shape[1], xs.max() + pad + 1)
+    window = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+    mask = mask[y0:y1, x0:x1]
+
+    # The found letters are their clear strokes. Their soft edges and the parts lying in a
+    # shadow stay behind as a ghost of the old text: inside the text's area, whatever is
+    # nearer to the letters' tone than to the surface's goes too.
+    area = np.zeros(mask.shape, np.uint8)
+    cv2.fillPoly(area, [np.round(selection.outline_points() - (x0, y0)).astype(np.int32)], 1)
+    gray = cv2.cvtColor(window, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    surface = (area > 0) & (mask == 0)
+    if surface.sum() >= 20:
+        ink_tone = float(np.median(gray[letters[y0:y1, x0:x1]]))
+        surface_tone = float(np.median(gray[surface]))
+        if abs(ink_tone - surface_tone) >= 30:
+            middle = (ink_tone + surface_tone) / 2.0
+            ghost = surface & ((gray > middle) if ink_tone > surface_tone else (gray < middle))
+            if ghost.sum() <= 0.6 * mask.sum():
+                mask = mask | cv2.dilate(ghost.astype(np.uint8), np.ones((3, 3), np.uint8))
+
     out = rgb.copy()
-    out[y0:y1, x0:x1] = cv2.inpaint(np.ascontiguousarray(rgb[y0:y1, x0:x1]), mask[y0:y1, x0:x1] * 255,
-                                    max(3, grow), cv2.INPAINT_TELEA)
+    out[y0:y1, x0:x1] = cv2.inpaint(window, mask * 255, max(3, grow), cv2.INPAINT_TELEA)
     return out
 
 
-DRAWN = 4  # the text is drawn this many times larger than it ends up: smooth edges
-KEPT = 2   # and kept this many times larger until it is bent into place
+class Look(object):
+    """How the new text is drawn.
+
+    font_path  the font file; None for the built-in one
+    color      (r, g, b), or None for the color of the old letters
+    size       1.0 gives letters as tall as the old ones
+    fill       0..1: how far a text shorter than the old one is spread to the old width
+    weight     None makes the strokes as thick as the old letters' were; a number from
+               -1 to 1 thins or thickens the font's own strokes instead
+    uneven     0..1: how much each letter is tilted, shifted and resized, as hand lettering is
+    shading    0..1: how much of the surface's light and shadow shows on the letters
+    opacity    0..1
+    soften     blur of the letters' edges, in pixels
+    shift_x, shift_y   a nudge, in letter heights
+    seed       picks the unevenness
+    """
+
+    def __init__(self, font_path=None, color=None, size=1.0, fill=0.6, weight=None, uneven=0.0,
+                 shading=0.6, opacity=1.0, soften=0.7, shift_x=0.0, shift_y=0.0, seed=0):
+        self.font_path = font_path
+        self.color = color
+        self.size = size
+        self.fill = fill
+        self.weight = weight
+        self.uneven = uneven
+        self.shading = shading
+        self.opacity = opacity
+        self.soften = soften
+        self.shift_x = shift_x
+        self.shift_y = shift_y
+        self.seed = seed
 
 
-def _text_tile(text, font_path, tall, wide):
-    """The text as a gray tile `tall` x `wide`: letters as tall as the old ones, squeezed
-    when the words are longer than the old text, centered when they are shorter."""
-    size = max(8, int(tall * 1.4))
+DRAWN = 4   # the text is drawn this many times larger than it ends up: smooth edges
+KEPT = 2    # and kept this many times larger until it is bent into place
+ROOM = 0.5  # free rows above and below the letters, in letter heights: tails, tilted letters
+
+
+def _stroke(mask):
+    """Thickness of the strokes in a bool mask, in pixels."""
+    if not mask.any():
+        return 0.0
+    depth = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
+    return 4.0 * float(depth[mask].mean())  # across a stroke the depth runs from 0 to half its width
+
+
+def _load_font(path, size):
+    size = max(8, int(size))
     try:
-        font = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size)
+        return ImageFont.truetype(path, size) if path else ImageFont.load_default(size)
     except (OSError, IOError, TypeError):
-        font = ImageFont.load_default()
-    left, top, right, bottom = font.getbbox(text)
-    canvas = Image.new("L", (max(1, right - left) + 8, max(1, bottom - top) + 8), 0)
-    ImageDraw.Draw(canvas).text((4 - left, 4 - top), text, fill=255, font=font)
-    box = canvas.getbbox()
-    if box is None:
-        return np.zeros((tall, wide), np.uint8)
-    glyphs = canvas.crop(box)
-    new_wide = glyphs.width * tall / float(glyphs.height)
-    new_tall = tall
-    if new_wide > wide:
-        squeeze = max(0.7, wide / new_wide)  # narrower letters first, smaller ones after that
-        new_wide *= squeeze
-        if new_wide > wide:
-            new_tall = int(round(tall * wide / new_wide))
-            new_wide = wide
-    elif new_wide < wide:
-        new_wide = min(wide, new_wide * 1.15)
-    new_wide = max(1, int(round(new_wide)))
-    new_tall = max(1, new_tall)
-    glyphs = glyphs.resize((new_wide, new_tall), Image.LANCZOS)
-    tile = Image.new("L", (wide, tall), 0)
-    tile.paste(glyphs, ((wide - new_wide) // 2, (tall - new_tall) // 2))
+        return ImageFont.load_default()
+
+
+def _glyphs(text, font, tall, look, track):
+    """The text drawn letter by letter, capitals `tall` pixels high. Returns (gray array,
+    x of the text's left edge, y of the baseline, width of the text)."""
+    try:
+        ascent, descent = font.getmetrics()
+        starts = [font.getlength(text[:i]) for i in range(len(text))]
+        width = font.getlength(text)
+    except AttributeError:  # the built-in bitmap font
+        ascent, descent = int(tall), int(tall * 0.3)
+        width = float(font.getbbox(text)[2])
+        starts = [width * i / max(1, len(text)) for i in range(len(text))]
+    margin = int(tall * 0.6) + 8
+    width += track * max(0, len(text) - 1)
+    canvas = Image.new("L", (int(width) + 2 * margin, ascent + descent + 2 * margin), 0)
+    baseline = margin + ascent
+    rng = np.random.RandomState(look.seed % (2 ** 31))
+    for i, char in enumerate(text):
+        if char.isspace():
+            continue
+        x = margin + starts[i] + track * i
+        if look.uneven <= 0:
+            try:
+                ImageDraw.Draw(canvas).text((x, baseline), char, fill=255, font=font, anchor="ls")
+            except (ValueError, TypeError):
+                ImageDraw.Draw(canvas).text((x, baseline - ascent), char, fill=255, font=font)
+            continue
+        # One letter on a tile of its own, then tilted, resized and dropped a little.
+        box = int(tall * 2.2)
+        tile = Image.new("L", (box, box), 0)
+        ImageDraw.Draw(tile).text((box // 2, box // 2 + tall // 2), char, fill=255, font=font, anchor="ms")
+        tilt, grow, drop = rng.uniform(-1, 1, 3)
+        tile = tile.rotate(7.0 * look.uneven * tilt, resample=Image.BICUBIC)
+        side = max(4, int(round(box * (1.0 + 0.09 * look.uneven * grow))))
+        tile = tile.resize((side, side), Image.LANCZOS)
+        try:
+            middle = x + font.getlength(char) / 2.0
+        except AttributeError:
+            middle = x + tall * 0.3
+        spot = (int(round(middle - side / 2.0)),
+                int(round(baseline - tall / 2.0 - side / 2.0 + 0.07 * tall * look.uneven * drop)))
+        patch = Image.new("L", canvas.size, 0)
+        patch.paste(tile, spot)
+        canvas = ImageChops.lighter(canvas, patch)
+    return np.asarray(canvas), margin, baseline, width
+
+
+def _text_tile(text, look, tall, wide, old_stroke):
+    """The text as a gray tile: `wide` across, `tall` for the capitals plus ROOM above and
+    below. Letters as tall as the old ones, with strokes as thick; a text longer than the old
+    one is squeezed, a shorter one is spread towards the old width.
+
+    old_stroke is the thickness of the old letters' strokes as a share of their height.
+    """
+    room = int(round(ROOM * tall))
+    blank = np.zeros((tall + 2 * room, wide), np.uint8)
+    # The font size at which a capital letter is `tall` pixels high.
+    probe = _load_font(look.font_path, 200)
+    box = probe.getbbox("H")
+    cap = max(1.0, float(box[3] - box[1]))
+    font = _load_font(look.font_path, 200.0 * tall / cap)
+
+    try:
+        natural = font.getlength(text)
+    except AttributeError:
+        natural = float(font.getbbox(text)[2])
+    gaps = max(0, len(text) - 1)
+    track = 0.0
+    if natural < wide and gaps:
+        wanted = natural + look.fill * (wide - natural)
+        track = min((wanted - natural) / gaps, 0.25 * tall)
+    glyphs, left, baseline, width = _glyphs(text, font, tall, look, track)
+    if not glyphs.any():
+        return blank
+
+    # Stroke thickness: that of the old letters, within what still looks like this font.
+    own = _stroke(glyphs > 127) / float(tall)
+    if look.weight is None:
+        change = (min(max(old_stroke, 0.6 * own), 1.8 * own) - own) if old_stroke > 0 else 0.0
+    else:
+        change = 0.1 * look.weight
+    radius = int(round(abs(change) * tall / 2.0))
+    if radius:
+        shape = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        glyphs = cv2.dilate(glyphs, shape) if change > 0 else cv2.erode(glyphs, shape)
+
+    across, down = 1.0, 1.0
+    if width > wide:
+        across = max(0.7, wide / width)  # narrower letters first, smaller ones after that
+        if width * across > wide:
+            down = wide / (width * across)
+            across *= down
+    elif width < wide:
+        across = min(1.35, (width + look.fill * (wide - width)) / width)
+    glyphs = cv2.resize(glyphs, (max(1, int(round(glyphs.shape[1] * across))),
+                                 max(1, int(round(glyphs.shape[0] * down)))), interpolation=cv2.INTER_AREA)
+    # Onto the tile: centered across, the capitals in the middle of their rows.
+    x = int(round(wide / 2.0 - (left + width / 2.0) * across))
+    y = int(round(room + tall * (1.0 - down) / 2.0 - (baseline - tall) * down))
+    tile = Image.fromarray(blank)
+    tile.paste(Image.fromarray(glyphs), (x, y))
     return np.asarray(tile)
 
 
-def write(rgb, selection, text, font_path, color=None):
-    # type: (np.ndarray, Selection, str, Optional[str], Optional[Tuple[int, int, int]]) -> np.ndarray
-    """Draw `text` where the old text was: same place, size, slant, bend and color."""
-    text = text.strip()
+def write(rgb, selection, text, look=None):
+    # type: (np.ndarray, Selection, str, Optional[Look]) -> np.ndarray
+    """Draw `text` where the old text was: same place, size, slant, bend, color and stroke,
+    lit the way the surface under it is lit."""
+    look = look or Look()
+    text = " ".join(text.split())
     if not text:
         return rgb
     wide = max(2, int(round(selection.width())))
     tall = max(2, int(round(selection.height())))
-    tile = _text_tile(text, font_path, tall * DRAWN, wide * DRAWN)
-    tile = cv2.resize(tile, (wide * KEPT, tall * KEPT), interpolation=cv2.INTER_AREA)
+    ys, xs = np.nonzero(selection.mask)
+    old = selection.mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    tile = _text_tile(text, look, tall * DRAWN, wide * DRAWN, _stroke(old) / float(tall))
+    tile = cv2.resize(tile, (wide * KEPT, int(round(tall * (1 + 2 * ROOM))) * KEPT), interpolation=cv2.INTER_AREA)
 
     # For every pixel near the text: where in the flat tile it takes its value from.
+    size = max(0.2, float(look.size))
+    reach = tall * (ROOM * size + abs(look.shift_y) + abs(look.shift_x) + max(0.0, size - 1.0)) + 3
     outline = selection.outline_points()
-    x0, y0 = np.floor(outline.min(axis=0)).astype(int) - 2
-    x1, y1 = np.ceil(outline.max(axis=0)).astype(int) + 3
+    x0, y0 = np.floor(outline.min(axis=0) - reach).astype(int)
+    x1, y1 = np.ceil(outline.max(axis=0) + reach).astype(int) + 1
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(rgb.shape[1], x1), min(rgb.shape[0], y1)
     if x1 <= x0 or y1 <= y0:
@@ -423,28 +577,50 @@ def write(rgb, selection, text, font_path, color=None):
     xs, ys = np.meshgrid(np.arange(x0, x1, dtype=np.float64) + 0.5, np.arange(y0, y1, dtype=np.float64) + 0.5)
     a = xs * selection.along[0] + ys * selection.along[1] - selection.start
     d = xs * selection.down[0] + ys * selection.down[1]
-    upper = np.polyval(selection.top, a)
-    lower = np.polyval(selection.bottom, a)
+    inside = np.clip(a, 0.0, wide)  # beyond the ends the edges go on straight, not as the fit says
+    upper = np.polyval(selection.top, inside)
+    lower = np.polyval(selection.bottom, inside)
     v = (d - upper) / np.maximum(lower - upper, 1.0) * tall
+    # Size and nudge: around the middle of the text.
+    a = (a - wide / 2.0 - look.shift_x * tall) / size + wide / 2.0
+    v = (v - tall / 2.0 - look.shift_y * tall) / size + tall / 2.0 + ROOM * tall
     alpha = cv2.remap(tile, (a * KEPT - 0.5).astype(np.float32), (v * KEPT - 0.5).astype(np.float32),
                       cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    alpha = (alpha.astype(np.float32) / 255.0)[..., None]
-    ink = np.array(color if color is not None else selection.color, np.float32)
+    alpha = alpha.astype(np.float32) / 255.0
+    if look.soften > 0:
+        alpha = cv2.GaussianBlur(alpha, (0, 0), float(look.soften))
+    if not alpha.any():
+        return rgb
+
+    under = rgb[y0:y1, x0:x1].astype(np.float32)
+    ink = np.empty_like(under)
+    ink[:] = np.array(look.color if look.color is not None else selection.color, np.float32)
+    if look.shading > 0:
+        # Paint on a surface is lit as the surface is: where the cloth under a letter is
+        # brighter or darker than under the text as a whole, so is the letter.
+        light = cv2.GaussianBlur(under @ np.array([0.299, 0.587, 0.114], np.float32), (0, 0),
+                                 max(1.0, 0.06 * tall))
+        covered = alpha > 0.5
+        level = float(np.median(light[covered])) if covered.any() else float(light.mean())
+        ink += ((light - level) * 0.8 * look.shading)[..., None]
+    alpha = (alpha * min(1.0, max(0.0, look.opacity)))[..., None]
     out = rgb.copy()
-    out[y0:y1, x0:x1] = np.clip(rgb[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha) + ink * alpha, 0, 255)
+    out[y0:y1, x0:x1] = np.clip(under * (1.0 - alpha) + ink * alpha, 0, 255)
     return out
 
 
-def replace(rgb, selection, text, font_path, color=None):
-    # type: (np.ndarray, Selection, str, Optional[str], Optional[Tuple[int, int, int]]) -> np.ndarray
-    return write(erase(rgb, selection), selection, text, font_path, color)
+def replace(rgb, selection, text, look=None):
+    # type: (np.ndarray, Selection, str, Optional[Look]) -> np.ndarray
+    if not " ".join(text.split()):
+        return rgb
+    return write(erase(rgb, selection), selection, text, look)
 
 
 def blend_mask(shape, selection):
     """The area handed to the model to blend the new text in: the text with a margin."""
     mask = np.zeros(shape[:2], np.uint8)
     cv2.fillPoly(mask, [np.round(selection.outline_points()).astype(np.int32)], 255)
-    grow = int(max(3, round(0.6 * selection.height())))
+    grow = int(max(3, round(0.4 * selection.height())))
     mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
     return mask > 0
 

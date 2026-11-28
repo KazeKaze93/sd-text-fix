@@ -1,10 +1,12 @@
-"""Fonts to write with: the extension's fonts/ folder first, then a few system fonts."""
+"""Fonts to write with: the extension's fonts/ folder, the bundled fonts, then a few
+system fonts."""
 import os
 from typing import Dict
 
 from PIL import ImageFont
 
 FONTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
+BUNDLED_DIR = os.path.join(FONTS_DIR, "bundled")
 EXTENSIONS = (".ttf", ".otf", ".ttc")
 
 # Display name -> file name in a system font folder. Plain, heavy faces: what is printed
@@ -20,6 +22,10 @@ SYSTEM_FONTS = [
     ("Courier New Bold", "courbd.ttf"),
     ("Times New Roman Bold", "timesbd.ttf"),
     ("Stencil", "STENCIL.TTF"),
+    ("Comic Sans MS Bold", "comicbd.ttf"),
+    ("Ink Free", "Inkfree.ttf"),
+    ("Segoe Print Bold", "segoeprb.ttf"),
+    ("Segoe Script Bold", "segoescb.ttf"),
     ("DejaVu Sans Bold", "DejaVuSans-Bold.ttf"),
     ("Liberation Sans Bold", "LiberationSans-Bold.ttf"),
     ("Helvetica", "Helvetica.ttc"),
@@ -50,10 +56,12 @@ def list_fonts():
     # type: () -> Dict[str, str]
     """Display name -> path."""
     fonts = {}
-    if os.path.isdir(FONTS_DIR):
-        for name in sorted(os.listdir(FONTS_DIR)):
+    for directory in (FONTS_DIR, BUNDLED_DIR):  # the user's own fonts come first
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
             if name.lower().endswith(EXTENSIONS):
-                path = os.path.join(FONTS_DIR, name)
+                path = os.path.join(directory, name)
                 display = _display_name(path)
                 if display and display not in fonts:
                     fonts[display] = path
