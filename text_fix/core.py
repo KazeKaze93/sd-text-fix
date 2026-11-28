@@ -110,8 +110,10 @@ def _contrast(gray, letters, boxes):
     tall = float(np.median(boxes[:, 3]))
     x0, y0 = boxes[:, 0].min(), boxes[:, 1].min()
     x1, y1 = (boxes[:, 0] + boxes[:, 2]).max(), (boxes[:, 1] + boxes[:, 3]).max()
-    inner = 0.2 * tall
-    outer = inner + max(4.0, 0.6 * tall)
+    # A narrow band right around the line: text often sits on a plate or a patch of its
+    # own, and what lies beyond that is not what the letters were written on.
+    inner = 0.08 * tall
+    outer = inner + max(3.0, 0.25 * tall)
     height, width = gray.shape
     oy0, oy1 = int(max(0, y0 - outer)), int(min(height, y1 + outer))
     ox0, ox1 = int(max(0, x0 - outer)), int(min(width, x1 + outer))
@@ -222,8 +224,11 @@ def locate(rgb, x, y, reach=0.3, add_to=None):
     while True:
         x0, y0 = max(0, x - span), max(0, y - span)
         x1, y1 = min(width, x + span + 1), min(height, y + span + 1)
-        best = _locate_in(rgb, x, y, (x0, y0, x1, y1))
+        best, too_long = _locate_in(rgb, x, y, (x0, y0, x1, y1))
         if best is None:
+            if too_long and span < max(height, width):
+                span *= 2  # the line fills the window from side to side: it needs a larger one
+                continue
             return add_to
         # A line that comes close to the edge of the searched window may go on beyond it,
         # and its last letter may be cut there: look again in a larger window.
@@ -243,8 +248,9 @@ def locate(rgb, x, y, reach=0.3, add_to=None):
 
 
 def _locate_in(rgb, x, y, window_box):
-    """The line of text at (x, y), looked for inside the window: (contrast, mask of the
-    window's size, light) or None."""
+    """The line of text at (x, y), looked for inside the window. Returns (answer, too_long):
+    the answer is (contrast, mask of the window's size, light) or None; too_long says that
+    something at the click ran through the whole window and was passed over for that."""
     x0, y0, x1, y1 = window_box
     side = min(rgb.shape[:2])
     window = np.ascontiguousarray(rgb[y0:y1, x0:x1])
@@ -252,6 +258,7 @@ def _locate_in(rgb, x, y, window_box):
     cx, cy = x - x0, y - y0
 
     best = None
+    too_long = False
     for kernel, light, mask in _passes(gray, side):
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
         if count < 2:
@@ -268,15 +275,20 @@ def _locate_in(rgb, x, y, window_box):
         seed = int(patch[ys[nearest], xs[nearest]])
         boxes = stats[:, :4].astype(np.float64)
         if boxes[seed, 2] > 0.8 * gray.shape[1] or boxes[seed, 3] > 0.8 * gray.shape[0]:
+            too_long = True
             continue  # not a letter: an edge that runs through the whole window
         usable = stats[:, cv2.CC_STAT_AREA] >= 4
         usable[0] = False
         group = _line_of(boxes, _colors(window, labels, count), usable, seed)
         letters = np.isin(labels, group)
-        contrast = _contrast(gray, letters, boxes[group])
+        mine = boxes[group]
+        reach = max((mine[:, 0] + mine[:, 2]).max() - mine[:, 0].min(), (mine[:, 1] + mine[:, 3]).max() - mine[:, 1].min())
+        if reach < 0.6 * kernel:
+            continue  # a speck: a glint inside a letter is a mark too, but it is not the text
+        contrast = _contrast(gray, letters, mine)
         if contrast >= 25 and (best is None or contrast > best[0] * 1.15):
             best = (contrast, letters, light)
-    return best
+    return best, too_long
 
 
 def find_all(rgb, limit=12):
@@ -373,9 +385,14 @@ def erase(rgb, selection):
 
     # The found letters are their clear strokes. Their soft edges and the parts lying in a
     # shadow stay behind as a ghost of the old text: inside the text's area, whatever is
-    # nearer to the letters' tone than to the surface's goes too.
+    # nearer to the letters' tone than to the surface's goes too, as long as it lies next to
+    # a letter. (Without that limit a light stripe of the surface itself is taken for text,
+    # and what is painted in its place is whatever dark thing lies beside it.)
     area = np.zeros(mask.shape, np.uint8)
     cv2.fillPoly(area, [np.round(selection.outline_points() - (x0, y0)).astype(np.int32)], 1)
+    close = int(max(3, round(0.3 * tall)))
+    area &= cv2.dilate(letters[y0:y1, x0:x1].astype(np.uint8),
+                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close + 1, 2 * close + 1)))
     gray = cv2.cvtColor(window, cv2.COLOR_RGB2GRAY).astype(np.float32)
     surface = (area > 0) & (mask == 0)
     if surface.sum() >= 20:
@@ -388,8 +405,40 @@ def erase(rgb, selection):
                 mask = mask | cv2.dilate(ghost.astype(np.uint8), np.ones((3, 3), np.uint8))
 
     out = rgb.copy()
-    out[y0:y1, x0:x1] = cv2.inpaint(window, mask * 255, max(3, grow), cv2.INPAINT_TELEA)
+    out[y0:y1, x0:x1] = _fill(window, mask > 0, (area > 0) & (mask == 0), tall)
     return out
+
+
+def _fill(window, hole, surface, tall):
+    """Paint the hole with the surface the text was written on.
+
+    The hole is filled from the pixels around it, each counted by how much it looks like
+    that surface: a dark seam or the edge of another thing next to the text adds nothing,
+    where a plain fill from all sides would smear it into the hole. Near pixels are used
+    first, so that a gradient of the surface runs on through the hole.
+    """
+    if surface.sum() < 20:
+        return cv2.inpaint(window, hole.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
+    pixels = window.astype(np.float32)
+    tone = np.median(pixels[surface], axis=0)
+    apart = np.linalg.norm(pixels - tone, axis=2)
+    spread = max(25.0, 2.5 * float(np.median(apart[surface])))
+    weight = np.where(hole, 0.0, np.exp(-(apart / spread) ** 2)).astype(np.float32)
+    filled = np.zeros_like(pixels)
+    done = np.zeros(hole.shape, bool)
+    for sigma in (0.15 * tall, 0.4 * tall, 1.0 * tall, 2.5 * tall):
+        sigma = max(1.0, sigma)
+        total = cv2.GaussianBlur(weight, (0, 0), sigma)
+        mixed = cv2.GaussianBlur(pixels * weight[..., None], (0, 0), sigma)
+        ready = hole & ~done & (total > 0.08)
+        filled[ready] = mixed[ready] / total[ready][:, None]
+        done |= ready
+        if done[hole].all():
+            break
+    filled[hole & ~done] = tone
+    out = pixels.copy()
+    out[hole] = filled[hole]
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 class Look(object):
@@ -435,7 +484,9 @@ def _stroke(mask):
     if not mask.any():
         return 0.0
     depth = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
-    return 4.0 * float(depth[mask].mean())  # across a stroke the depth runs from 0 to half its width
+    # Across a stroke the depth runs from 0 to half its width. The deep end is what counts:
+    # a thin frame or underline that came along with the letters must not thin the answer.
+    return 2.2 * float(np.percentile(depth[mask], 90))
 
 
 def _load_font(path, size):
@@ -533,7 +584,7 @@ def _text_tile(text, look, tall, wide, old_stroke):
 
     across, down = 1.0, 1.0
     if width > wide:
-        across = max(0.7, wide / width)  # narrower letters first, smaller ones after that
+        across = max(0.6, wide / width)  # narrower letters first, smaller ones after that
         if width * across > wide:
             down = wide / (width * across)
             across *= down
