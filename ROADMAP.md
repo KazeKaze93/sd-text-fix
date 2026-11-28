@@ -8,18 +8,18 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 - Erasing with the surface the text was written on.
 - New text in the place of the old: size, slant, bend, color, stroke thickness, light and shadow of the surface.
 - Live preview; several lines at once; `Use as the image` with `Undo`.
+- A visual editor of its own, in place of the Gradio tab.
 - A model pass that blends the letters in.
 - Buttons under the galleries and an icon under `Generate`.
 - ComfyUI node with `image`, `mask` and `found` outputs.
 - 16 bundled fonts.
 
-## Next: an editor of its own
+## An editor of its own
 
-The tab is built from Gradio parts today. It will be replaced by a visual editor written in React, TypeScript and Tailwind with shadcn/ui, shown over the host page and served by the extension itself, the same in AUTOMATIC1111 / Forge / reForge and in ComfyUI. The core that finds, erases and writes text stays as it is.
-
-- [ ] The editor as a React page in an iframe, with no Gradio parts.
-- [ ] The same editor on the ComfyUI node, behind an `Open editor` button.
-- [ ] Settings kept between sessions.
+- [x] The editor as a React page in an iframe, with no Gradio parts: React, TypeScript, Tailwind, shadcn-style parts.
+- [x] The same editor on the ComfyUI node, behind an `Open editor` button; the node keeps what is picked and typed.
+- [x] Settings kept between sessions.
+- [x] Zoom and pan; the original and the result in turn; a text field for each selected line; fonts shown in their own face.
 
 ## Picking the text
 
@@ -36,6 +36,7 @@ The tab is built from Gradio parts today. It will be replaced by a visual editor
 - [ ] Gradients and two colors, when the old text had them.
 - [ ] Material effects: embroidery, a worn stencil, neon, engraving.
 - [ ] Text along any curve, drawn with one stroke.
+- [ ] Text laid over relief: letters that wrap over a rounded, uneven surface (a ball, a mug, a bent sleeve, body paint), bent and foreshortened by its shape rather than by one curve. A warp grid to fit by hand, and the shape guessed from the surface's light and shadow.
 - [ ] Line breaks inside one selection.
 - [ ] Erase only, with no new text.
 
@@ -61,5 +62,6 @@ These are bugs and rough edges rather than features, and are worked on alongside
 
 - The search takes hair, collars and tiles for text now and then.
 - Large decorative lettering is found in parts.
+- A click away from any text can now and then select a large patch that is not text (an edge of a sleeve, a stretch of grass).
 - The model pass can change a letter at a higher strength.
 - A1111, Forge and ComfyUI are not yet tested as thoroughly as reForge.

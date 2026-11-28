@@ -1,34 +1,15 @@
-/* The Text Fix icon in the row of tools under Generate. The page script gives the button
-   the classes and the measured look of a tool button the host made itself, so only the
-   drawing inside is sized here. */
+/* Text Fix on the host page: the buttons that open the editor, and a hidden helper row.
+   The page script gives the buttons the classes and the measured look of a tool button the
+   host made itself, so only the drawing inside is sized here. */
 .textfix-tool-btn svg {
     width: 18px;
     height: 18px;
     flex-shrink: 0;
 }
 
-/* The Text Fix tab. The status line says what to do next: it stands above the image the
-   clicks go to, where the eye already is, set off by a bar in the accent color. */
-#text_fix_note,
-#text_fix_result_note {
-    min-height: 2.6em;
-    padding: 6px 10px;
-    border-left: 3px solid var(--primary-500, #f97316);
-    background: var(--block-background-fill, transparent);
-    border-radius: 4px;
-}
-
-#text_fix_result_note {
-    border-left-color: var(--border-color-primary, #555);
-    opacity: 0.85;
-}
-
-#text_fix_note p,
-#text_fix_result_note p {
-    margin: 0;
-}
-
-/* The image to click on: a crosshair says it takes clicks. */
-#text_fix_view img {
-    cursor: crosshair;
+/* The row that holds the hidden "to gallery" button takes no room on the page. */
+.textfix-hidden,
+#text_fix_bar_txt2img,
+#text_fix_bar_img2img {
+    display: none !important;
 }

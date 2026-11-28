@@ -1,0 +1,758 @@
+"""The editor's server side: the images being worked on, and the routes the page calls.
+
+The same routes are added to an A1111-family host (FastAPI, see register) and to ComfyUI
+(aiohttp, see register_aiohttp). Everything a route does is a plain function that returns
+(status, body), so both hosts share it.
+
+A selection is never sent to the page as pixels. The page holds a recipe for it: where it
+was clicked, or which of the found lines it is, and the clicks that extended it. The server
+turns a recipe into a Selection of the image it belongs to and keeps the answer, so the same
+recipe is cheap to ask about again. A recipe means the same thing on the same image the next
+time, which is what lets a ComfyUI node keep its selections in a widget.
+"""
+import collections
+import io
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, PngImagePlugin
+
+from .core import Look, Selection, blend_mask, find_all, locate, parse_color, replace
+from .fonts import list_fonts
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXTENSION = os.path.basename(BASE_DIR)
+SETTINGS_FILE = os.path.join(BASE_DIR, "user_settings.json")
+PREFIX = "/text_fix"
+MAX_SESSIONS = 8
+UNDO_STEPS = 8
+
+MISSING_PAGE = ("<html><body style='font-family:sans-serif;background:#111;color:#ddd;padding:2em'>"
+                "<h3>Text Fix: the editor is not built</h3><p>ui/dist/index.html is missing. Reinstall the "
+                "extension, or build the editor with <code>npm run build</code> in the ui folder.</p></body></html>")
+
+# How the text is drawn, as the page names it. Each entry: default, and the Look argument.
+LOOK_DEFAULTS = {
+    "font": "Arial Bold", "color": "#ffffff", "ownColor": True, "size": 1.0, "fill": 0.6, "matchWeight": True,
+    "weight": 0.0, "uneven": 0.0, "seed": 0, "shading": 0.6, "opacity": 1.0, "soften": 0.7, "shiftX": 0.0,
+    "shiftY": 0.0,
+}
+MODEL_DEFAULTS = {
+    "strength": 0.3, "steps": 24, "cfg": 5.0, "sampler": "Euler a", "resolution": 1024, "padding": 64,
+}
+LIMITS = {
+    "size": (0.5, 2.0), "fill": (0.0, 1.0), "weight": (-1.0, 1.0), "uneven": (0.0, 1.0), "seed": (0, 1000),
+    "shading": (0.0, 1.0), "opacity": (0.3, 1.0), "soften": (0.0, 3.0), "shiftX": (-2.0, 2.0), "shiftY": (-2.0, 2.0),
+    "strength": (0.05, 0.6), "steps": (4, 60), "cfg": (1.0, 15.0), "resolution": (512, 1536), "padding": (16, 256),
+    "reach": (0.1, 1.0),
+}
+
+_lock = threading.Lock()
+_sessions = collections.OrderedDict()  # type: collections.OrderedDict
+NODE_IMAGES = {}  # type: Dict[str, Image.Image]  # ComfyUI: the image each node last worked on
+
+
+# ---------------------------------------------------------------- values from the page
+
+def _number(value, default, limits=None, whole=False):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:  # NaN
+        return default
+    if limits:
+        number = min(max(number, limits[0]), limits[1])
+    return int(round(number)) if whole else number
+
+
+def clean_look(given):
+    # type: (Any) -> Dict[str, Any]
+    """The page's look settings, each checked and in range; what is missing takes its default."""
+    given = given if isinstance(given, dict) else {}
+    out = dict(LOOK_DEFAULTS)
+    for key, default in LOOK_DEFAULTS.items():
+        if key not in given:
+            continue
+        value = given[key]
+        if isinstance(default, bool):
+            out[key] = bool(value)
+        elif isinstance(default, str):
+            if isinstance(value, str) and len(value) < 200:
+                out[key] = value
+        else:
+            out[key] = _number(value, default, LIMITS.get(key), whole=isinstance(default, int))
+    if parse_color(out["color"]) is None:
+        out["color"] = LOOK_DEFAULTS["color"]
+    return out
+
+
+def clean_model(given):
+    # type: (Any) -> Dict[str, Any]
+    given = given if isinstance(given, dict) else {}
+    out = dict(MODEL_DEFAULTS)
+    for key, default in MODEL_DEFAULTS.items():
+        if key not in given:
+            continue
+        value = given[key]
+        if isinstance(default, str):
+            if isinstance(value, str) and len(value) < 100:
+                out[key] = value
+        else:
+            out[key] = _number(value, default, LIMITS.get(key), whole=isinstance(default, int))
+    for key in ("prompt", "negative"):
+        value = given.get(key)
+        out[key] = value if isinstance(value, str) and len(value) < 20000 else ""
+    return out
+
+
+def make_look(values):
+    # type: (Dict[str, Any]) -> Look
+    return Look(font_path=list_fonts().get(values["font"]),
+                color=None if values["ownColor"] else parse_color(values["color"]),
+                size=values["size"], fill=values["fill"], weight=None if values["matchWeight"] else values["weight"],
+                uneven=values["uneven"], seed=values["seed"], shading=values["shading"],
+                opacity=values["opacity"], soften=values["soften"], shift_x=values["shiftX"],
+                shift_y=values["shiftY"])
+
+
+def clean_recipe(given):
+    # type: (Any) -> Optional[Dict[str, Any]]
+    """A recipe from the page, or None when it is not one.
+
+    {"found": index} or {"at": [x, y]}, with "reach" for a click, and "extend": [[x, y], ...]
+    for the clicks that joined more letters to it.
+    """
+    if not isinstance(given, dict):
+        return None
+    recipe = {}  # type: Dict[str, Any]
+    if isinstance(given.get("found"), int) and 0 <= given["found"] < 100:
+        recipe["found"] = given["found"]
+    elif _point(given.get("at")) is not None:
+        recipe["at"] = _point(given["at"])
+        recipe["reach"] = _number(given.get("reach"), 0.3, LIMITS["reach"])
+    else:
+        return None
+    extend = given.get("extend")
+    if isinstance(extend, list):
+        points = [_point(item) for item in extend[:20]]
+        points = [point for point in points if point is not None]
+        if points:
+            recipe["extend"] = points
+            recipe["reach"] = _number(given.get("reach"), 0.3, LIMITS["reach"])
+    return recipe
+
+
+def _point(value):
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        try:
+            x, y = int(round(float(value[0]))), int(round(float(value[1])))
+        except (TypeError, ValueError):
+            return None
+        if 0 <= x < 100000 and 0 <= y < 100000:
+            return [x, y]
+    return None
+
+
+def clean_items(given):
+    # type: (Any) -> List[Dict[str, Any]]
+    """[{"recipe": ..., "text": ...}] in the order of their numbers; broken entries are dropped."""
+    items = []
+    for entry in (given if isinstance(given, list) else [])[:50]:
+        if not isinstance(entry, dict):
+            continue
+        recipe = clean_recipe(entry.get("recipe"))
+        text = entry.get("text")
+        if recipe is not None:
+            items.append({"recipe": recipe, "text": text if isinstance(text, str) else ""})
+    return items
+
+
+# ---------------------------------------------------------------- settings kept between sessions
+
+def load_settings():
+    # type: () -> Dict[str, Any]
+    try:
+        with io.open(SETTINGS_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (IOError, OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    model = clean_model(data.get("model"))
+    model.pop("prompt", None)  # a prompt belongs to an image, not to the settings
+    model.pop("negative", None)
+    return {"look": clean_look(data.get("look")), "model": model,
+            "reach": _number(data.get("reach"), 0.3, LIMITS["reach"]),
+            "showFound": bool(data.get("showFound", True))}
+
+
+def save_settings(given):
+    given = given if isinstance(given, dict) else {}
+    model = clean_model(given.get("model"))
+    model.pop("prompt", None)
+    model.pop("negative", None)
+    data = {"look": clean_look(given.get("look")), "model": model,
+            "reach": _number(given.get("reach"), 0.3, LIMITS["reach"]),
+            "showFound": bool(given.get("showFound", True))}
+    temporary = SETTINGS_FILE + ".tmp"
+    with io.open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+    os.replace(temporary, SETTINGS_FILE)
+    return data
+
+
+# ---------------------------------------------------------------- images being worked on
+
+def prompts_of(parameters):
+    # type: (Optional[str]) -> Tuple[str, str]
+    """Prompt and negative prompt from the generation parameters an A1111-family host
+    writes into its PNGs: the prompt, "Negative prompt: ...", then a line of settings."""
+    if not parameters:
+        return "", ""
+    lines = parameters.strip().split("\n")
+    if len(lines) > 1 and re.match(r"^\s*\w[\w ]*: ", lines[-1]) and "Steps:" in lines[-1]:
+        lines = lines[:-1]
+    text = "\n".join(lines)
+    prompt, marker, negative = text.partition("Negative prompt:")
+    return prompt.strip(), negative.strip() if marker else ""
+
+
+class Session(object):
+    """One image in the editor, with what was found on it and the steps it went through."""
+
+    def __init__(self, image, name=""):
+        info = image.info if isinstance(getattr(image, "info", None), dict) else {}
+        parameters = info.get("parameters")
+        self.id = uuid.uuid4().hex
+        self.name = name or ""
+        self.parameters = parameters if isinstance(parameters, str) else None
+        self.history = []  # type: List[Image.Image]  # images "Use as the image" replaced, for Undo
+        self.lock = threading.Lock()  # one render of this session at a time
+        self.version = 0
+        self.set_image(image.convert("RGB"))
+
+    def set_image(self, image):
+        self.image = image
+        self.rgb = np.asarray(image)
+        self.found = None  # type: Optional[List[Selection]]
+        self.picked = {}  # type: Dict[str, Optional[Selection]]
+        self.result = None  # type: Optional[Image.Image]
+        self.png = {}  # type: Dict[str, bytes]
+
+    def find(self):
+        # type: () -> List[Selection]
+        if self.found is None:
+            self.found = find_all(self.rgb)
+        return self.found
+
+    def resolve(self, recipe):
+        # type: (Dict[str, Any]) -> Optional[Selection]
+        """The selection a recipe stands for on this image; worked out once."""
+        key = json.dumps(recipe, sort_keys=True)
+        if key in self.picked:
+            return self.picked[key]
+        reach = recipe.get("reach", 0.3)
+        if "found" in recipe:
+            found = self.find()
+            selection = found[recipe["found"]] if recipe["found"] < len(found) else None
+        else:
+            selection = locate(self.rgb, recipe["at"][0], recipe["at"][1], reach=reach)
+        for x, y in recipe.get("extend", []):
+            if selection is None:
+                break
+            selection = locate(self.rgb, x, y, reach=reach, add_to=selection)
+        self.picked[key] = selection
+        return selection
+
+
+def new_session(image, name=""):
+    session = Session(image, name)
+    with _lock:
+        _sessions[session.id] = session
+        while len(_sessions) > MAX_SESSIONS:
+            _sessions.popitem(last=False)
+    return session
+
+
+def get_session(session_id):
+    with _lock:
+        session = _sessions.get(session_id or "")
+        if session is not None:
+            _sessions.move_to_end(session.id)
+        return session
+
+
+def result_image(session_id):
+    # type: (str) -> Optional[Image.Image]
+    """What "Send to gallery" sends: the result, or the image when there is none."""
+    session = get_session(session_id)
+    if session is None:
+        return None
+    image = session.result or session.image
+    if session.parameters:
+        image = image.copy()
+        image.info["parameters"] = session.parameters
+    return image
+
+
+def describe(selection):
+    # type: (Selection) -> Dict[str, Any]
+    """A selection as the page draws it: its outline, its box and the color of its letters."""
+    return {
+        "outline": [[round(float(x), 1), round(float(y), 1)] for x, y in selection.outline_points()],
+        "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in selection.quad],
+        "color": "#%02x%02x%02x" % tuple(int(c) for c in selection.color[:3]),
+        "width": int(round(selection.width())),
+        "height": int(round(selection.height())),
+    }
+
+
+def session_payload(session):
+    found = session.find()
+    prompt, negative = prompts_of(session.parameters)
+    return {
+        "session": session.id, "width": session.image.width, "height": session.image.height,
+        "name": session.name, "found": [describe(selection) for selection in found],
+        "prompt": prompt, "negative": negative, "history": len(session.history), "version": session.version,
+    }
+
+
+def session_png(session, which):
+    image = session.result if which == "result" and session.result is not None else session.image
+    key = "result" if image is session.result else "image"
+    with _lock:
+        cached = session.png.get(key)
+    if cached is None:
+        buffer = io.BytesIO()
+        image.save(buffer, "PNG", compress_level=1)
+        cached = buffer.getvalue()
+        with _lock:
+            session.png[key] = cached
+    return cached
+
+
+def draw(session, items, look):
+    # type: (Session, List[Dict[str, Any]], Look) -> Tuple[Optional[np.ndarray], List[Selection]]
+    """The session's image with every item that has text drawn in. (None, []) when none has."""
+    rgb = session.rgb
+    done = []
+    for item in items:
+        text = " ".join(item["text"].split())
+        if not text:
+            continue
+        selection = session.resolve(item["recipe"])
+        if selection is None:
+            continue
+        rgb = replace(rgb, selection, text, look)
+        done.append(selection)
+    return (rgb if done else None), done
+
+
+# ---------------------------------------------------------------- what the routes do
+
+class Host(object):
+    """What the editor needs from the host it runs in. The defaults are those of a host that
+    can do none of it: ComfyUI, where the model pass is left to the workflow."""
+
+    name = "comfyui"
+
+    def save(self, image, parameters, tab):
+        folder = os.path.join(BASE_DIR, "saved")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "textfix-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
+        info = None
+        if parameters:
+            info = PngImagePlugin.PngInfo()
+            info.add_text("parameters", parameters)
+        image.save(path, "PNG", pnginfo=info)
+        return path
+
+    def blend(self, image, selection, model):
+        raise RuntimeError("The model pass runs in AUTOMATIC1111, Forge and reForge. In ComfyUI, feed the node's "
+                           "image and mask outputs to an inpainting pass.")
+
+    def samplers(self):
+        return []
+
+    def can_blend(self):
+        return False
+
+
+def answer_options(host):
+    fonts = list(list_fonts().keys()) or ["default"]
+    settings = load_settings()
+    if settings["look"]["font"] not in fonts:
+        settings["look"]["font"] = "Arial Bold" if "Arial Bold" in fonts else fonts[0]
+    return 200, {"fonts": fonts, "samplers": host.samplers(), "canBlend": host.can_blend(), "host": host.name,
+                 "settings": settings, "defaults": {"look": LOOK_DEFAULTS, "model": MODEL_DEFAULTS},
+                 "limits": LIMITS}
+
+
+def answer_upload(data, name):
+    if not data:
+        return 400, {"error": "No image was sent."}
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+    except Exception:
+        return 400, {"error": "That file is not an image this editor can open."}
+    if image.width * image.height > 40000000:
+        return 400, {"error": "The image is too large."}
+    return 200, session_payload(new_session(image, name))
+
+
+def answer_node(body):
+    node = str((body or {}).get("node", ""))
+    image = NODE_IMAGES.get(node)
+    if image is None:
+        return 404, {"error": "Run the workflow once: the editor works on the image this node last received."}
+    return 200, session_payload(new_session(image, "node-%s" % node))
+
+
+def _session_of(body):
+    session = get_session((body or {}).get("session"))
+    if session is None:
+        return None, (404, {"error": "This image is no longer open on the server. Open it again."})
+    return session, None
+
+
+def answer_pick(body):
+    """A click on the image: the selection at that point, or the last one extended by it."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    point = _point([body.get("x"), body.get("y")])
+    if point is None:
+        return 400, {"error": "Not a point."}
+    reach = _number(body.get("reach"), 0.3, LIMITS["reach"])
+    extend = clean_recipe(body.get("extend"))
+    with session.lock:
+        if extend is not None:
+            recipe = dict(extend)
+            recipe["extend"] = list(extend.get("extend", [])) + [point]
+            recipe["reach"] = reach
+        else:
+            recipe = None
+            for index, selection in enumerate(session.find()):
+                if selection.contains(point[0], point[1]):
+                    recipe = {"found": index}
+                    break
+            if recipe is None:
+                recipe = {"at": point, "reach": reach}
+        selection = session.resolve(recipe)
+    if selection is None:
+        return 200, {"recipe": None, "selection": None}
+    return 200, {"recipe": recipe, "selection": describe(selection)}
+
+
+def answer_resolve(body):
+    """The selections a list of recipes stands for: for a page that opens with saved items."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    out = []
+    with session.lock:
+        for item in clean_items(body.get("items")):
+            selection = session.resolve(item["recipe"])
+            out.append(None if selection is None else describe(selection))
+    return 200, {"selections": out}
+
+
+def answer_find(body):
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    with session.lock:
+        session.found = None
+        found = session.find()
+    return 200, {"found": [describe(selection) for selection in found]}
+
+
+def answer_preview(body):
+    """The new text drawn in, without the model. Cheap: runs on every change on the page."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    items = clean_items(body.get("items"))
+    look = make_look(clean_look(body.get("look")))
+    with session.lock:
+        rgb, done = draw(session, items, look)
+        session.result = None if rgb is None else Image.fromarray(rgb)
+        session.png.pop("result", None)
+        session.version += 1
+        version = session.version
+    return 200, {"version": version, "empty": rgb is None, "count": len(done)}
+
+
+def answer_blend(body, host):
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    if not host.can_blend():
+        return 400, {"error": "The model pass is not available here."}
+    items = clean_items(body.get("items"))
+    look = make_look(clean_look(body.get("look")))
+    model = clean_model(body.get("model"))
+    with session.lock:
+        rgb, done = draw(session, items, look)
+        if rgb is None:
+            return 400, {"error": "Type the new text first."}
+        result = Image.fromarray(rgb)
+        try:
+            for selection in done:
+                result = host.blend(result, selection, model).convert("RGB")
+        except Exception as error:  # the drawn text is still worth showing
+            session.result = result
+            session.png.pop("result", None)
+            session.version += 1
+            return 200, {"version": session.version, "blended": False,
+                         "warning": "The text is drawn, but the model pass failed: %s" % error}
+        session.result = result
+        session.png.pop("result", None)
+        session.version += 1
+        return 200, {"version": session.version, "blended": True, "count": len(done)}
+
+
+def answer_apply(body):
+    """"Use as the image": the result becomes the image to go on with; the old one is kept for Undo."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    with session.lock:
+        if session.result is None:
+            return 400, {"error": "There is no result to use yet."}
+        session.history = (session.history + [session.image])[-UNDO_STEPS:]
+        session.set_image(session.result)
+        session.version += 1
+    return 200, session_payload(session)
+
+
+def answer_undo(body):
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    with session.lock:
+        if not session.history:
+            return 400, {"error": "Nothing to undo."}
+        session.set_image(session.history.pop())
+        session.version += 1
+    return 200, session_payload(session)
+
+
+def answer_save(body, host):
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    tab = "img2img" if (body or {}).get("tab") == "img2img" else "txt2img"
+    image = session.result or session.image
+    try:
+        path = host.save(image, session.parameters, tab)
+    except Exception as error:
+        return 500, {"error": "Could not save: %s" % error}
+    return 200, {"path": os.path.normpath(str(path))}
+
+
+def answer_settings(body):
+    try:
+        return 200, {"settings": save_settings(body)}
+    except (IOError, OSError) as error:
+        return 500, {"error": "Could not keep the settings: %s" % error}
+
+
+def ui_html(base=None):
+    """The built page, with its relative asset addresses turned into addresses of the host.
+
+    A fresh ?v= on each call keeps the browser from showing an old build.
+    """
+    with io.open(os.path.join(BASE_DIR, "ui", "dist", "index.html"), encoding="utf-8") as handle:
+        html = handle.read()
+    base = base or "/file=extensions/%s/ui/dist" % EXTENSION
+    stamp = str(int(time.time()))
+
+    def swap(match):
+        return "%s=%s%s/%s?v=%s%s" % (match.group("attr"), match.group("q"), base, match.group("path")[2:],
+                                       stamp, match.group("q"))
+
+    return re.sub(r'(?P<attr>\b(?:src|href))=(?P<q>["\'])(?P<path>\./[^"\']+)(?P=q)', swap, html)
+
+
+def font_file(name):
+    path = list_fonts().get(name or "")
+    return path if path and os.path.isfile(path) else None
+
+
+def remember_node_image(node, image):
+    """ComfyUI: keep the image a node received, for the editor opened on that node."""
+    NODE_IMAGES[str(node)] = image
+    while len(NODE_IMAGES) > 32:
+        NODE_IMAGES.pop(next(iter(NODE_IMAGES)))
+
+
+
+# ---------------------------------------------------------------- the hosts' route tables
+
+POSTS = {
+    "/find": answer_find, "/pick": answer_pick, "/resolve": answer_resolve, "/preview": answer_preview,
+    "/apply": answer_apply, "/undo": answer_undo, "/settings": answer_settings, "/session/node": answer_node,
+}
+
+
+def register(app, host):
+    """Add the routes to the FastAPI app of an A1111-family host."""
+    from fastapi import Request
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+    from starlette.concurrency import run_in_threadpool
+
+    def reply(answer):
+        return JSONResponse(answer[1], status_code=answer[0], headers={"Cache-Control": "no-store"})
+
+    async def body_of(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        return body if isinstance(body, dict) else {}
+
+    @app.get(PREFIX + "/ui")
+    async def page():
+        try:
+            return HTMLResponse(ui_html(), headers={"Cache-Control": "no-store"})
+        except (IOError, OSError):
+            return HTMLResponse(MISSING_PAGE, status_code=500)
+
+    @app.get(PREFIX + "/options")
+    async def options():
+        return reply(await run_in_threadpool(answer_options, host))
+
+    @app.get(PREFIX + "/font")
+    async def font(name: str = ""):
+        path = font_file(name)
+        if path is None:
+            return reply((404, {"error": "unknown font"}))
+        return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
+
+    @app.post(PREFIX + "/session")
+    async def upload(request: Request, name: str = ""):
+        data = await request.body()
+        return reply(await run_in_threadpool(answer_upload, data, name))
+
+    @app.get(PREFIX + "/image/{session_id}/{which}")
+    async def image_bytes(session_id: str, which: str):
+        session = get_session(session_id)
+        if session is None or which not in ("image", "result"):
+            return reply((404, {"error": "unknown image"}))
+        data = await run_in_threadpool(session_png, session, which)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post(PREFIX + "/blend")
+    async def blend(request: Request):
+        body = await body_of(request)
+        return reply(await run_in_threadpool(answer_blend, body, host))
+
+    @app.post(PREFIX + "/save")
+    async def save(request: Request):
+        body = await body_of(request)
+        return reply(await run_in_threadpool(answer_save, body, host))
+
+    def add_post(path, function):
+        async def route(request: Request):
+            body = await body_of(request)
+            return reply(await run_in_threadpool(function, body))
+        app.add_api_route(PREFIX + path, route, methods=["POST"])
+
+    for path, function in POSTS.items():
+        add_post(path, function)
+
+
+def register_aiohttp(routes, host=None):
+    """Add the same routes to ComfyUI's PromptServer.instance.routes.
+
+    The page's files are served from ui/dist by a route of their own, so they are not in the
+    folder ComfyUI loads node scripts from (it would run the page's script on its own page).
+    """
+    import asyncio
+    import mimetypes
+
+    from aiohttp import web as aio
+
+    host = host or Host()
+    static = PREFIX + "/static"
+    dist = os.path.realpath(os.path.join(BASE_DIR, "ui", "dist"))
+
+    def reply(answer):
+        return aio.json_response(answer[1], status=answer[0], headers={"Cache-Control": "no-store"})
+
+    async def threaded(function, *args):
+        return await asyncio.get_running_loop().run_in_executor(None, function, *args)
+
+    async def body_of(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        return body if isinstance(body, dict) else {}
+
+    @routes.get(PREFIX + "/ui")
+    async def page(request):
+        try:
+            return aio.Response(text=ui_html(static), content_type="text/html", headers={"Cache-Control": "no-store"})
+        except (IOError, OSError):
+            return aio.Response(text=MISSING_PAGE, content_type="text/html", status=500)
+
+    @routes.get(static + "/{path:.*}")
+    async def files(request):
+        path = os.path.realpath(os.path.join(dist, request.match_info["path"]))
+        if not path.startswith(dist + os.sep) or not os.path.isfile(path):
+            return reply((404, {"error": "no such file"}))
+        kind = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if path.endswith(".js"):
+            kind = "text/javascript"  # Windows sometimes has this as text/plain, and a module then will not load
+        with open(path, "rb") as handle:
+            return aio.Response(body=handle.read(), content_type=kind, headers={"Cache-Control": "no-cache"})
+
+    @routes.get(PREFIX + "/options")
+    async def options(request):
+        return reply(await threaded(answer_options, host))
+
+    @routes.get(PREFIX + "/font")
+    async def font(request):
+        path = font_file(request.query.get("name", ""))
+        if path is None:
+            return reply((404, {"error": "unknown font"}))
+        return aio.FileResponse(path, headers={"Cache-Control": "max-age=86400"})
+
+    @routes.post(PREFIX + "/session")
+    async def upload(request):
+        data = await request.read()
+        return reply(await threaded(answer_upload, data, request.query.get("name", "")))
+
+    @routes.get(PREFIX + "/image/{session_id}/{which}")
+    async def image_bytes(request):
+        session = get_session(request.match_info["session_id"])
+        which = request.match_info["which"]
+        if session is None or which not in ("image", "result"):
+            return reply((404, {"error": "unknown image"}))
+        data = await threaded(session_png, session, which)
+        return aio.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @routes.post(PREFIX + "/blend")
+    async def blend(request):
+        return reply(await threaded(answer_blend, await body_of(request), host))
+
+    @routes.post(PREFIX + "/save")
+    async def save(request):
+        return reply(await threaded(answer_save, await body_of(request), host))
+
+    def add_post(path, function):
+        async def route(request):
+            return reply(await threaded(function, await body_of(request)))
+        routes.post(PREFIX + path)(route)
+
+    for path, function in POSTS.items():
+        add_post(path, function)

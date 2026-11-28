@@ -1,0 +1,73 @@
+import type { Look, Model, Options, Recipe, SessionInfo, Settings, Shape } from './types'
+
+const BASE = '/text_fix'
+
+async function unwrap<T>(response: Response): Promise<T> {
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    // not JSON: the status text has to do
+  }
+  if (!response.ok) {
+    const message = body && typeof body === 'object' && 'error' in body ? String((body as { error: unknown }).error) : ''
+    throw new Error(message || `${response.status} ${response.statusText}`)
+  }
+  return body as T
+}
+
+function post<T>(path: string, body: unknown): Promise<T> {
+  return fetch(BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((response) => unwrap<T>(response))
+}
+
+export interface ItemBody {
+  recipe: Recipe
+  text: string
+}
+
+export const api = {
+  options: () => fetch(`${BASE}/options`).then((response) => unwrap<Options>(response)),
+
+  upload: (file: Blob, name: string) =>
+    fetch(`${BASE}/session?name=${encodeURIComponent(name)}`, { method: 'POST', body: file }).then((response) =>
+      unwrap<SessionInfo>(response),
+    ),
+
+  /** ComfyUI: the image the node last received. */
+  node: (node: string) => post<SessionInfo>('/session/node', { node }),
+
+  pick: (session: string, x: number, y: number, reach: number, extend?: Recipe) =>
+    post<{ recipe: Recipe | null; selection: Shape | null }>('/pick', { session, x, y, reach, extend }),
+
+  resolve: (session: string, items: ItemBody[]) => post<{ selections: (Shape | null)[] }>('/resolve', { session, items }),
+
+  find: (session: string) => post<{ found: Shape[] }>('/find', { session }),
+
+  preview: (session: string, items: ItemBody[], look: Look) =>
+    post<{ version: number; empty: boolean; count: number }>('/preview', { session, items, look }),
+
+  blend: (session: string, items: ItemBody[], look: Look, model: Model & { prompt: string; negative: string }) =>
+    post<{ version: number; blended: boolean; count?: number; warning?: string }>('/blend', {
+      session,
+      items,
+      look,
+      model,
+    }),
+
+  apply: (session: string) => post<SessionInfo>('/apply', { session }),
+
+  undo: (session: string) => post<SessionInfo>('/undo', { session }),
+
+  save: (session: string, tab: string) => post<{ path: string }>('/save', { session, tab }),
+
+  saveSettings: (settings: Settings) => post<{ settings: Settings }>('/settings', settings),
+
+  imageUrl: (session: string, which: 'image' | 'result', version: number) =>
+    `${BASE}/image/${session}/${which}?v=${version}`,
+
+  fontUrl: (name: string) => `${BASE}/font?name=${encodeURIComponent(name)}`,
+}

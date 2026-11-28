@@ -5,11 +5,23 @@
 | Layer | Location | Notes |
 |---|---|---|
 | Core | `text_fix/core.py`, `text_fix/fonts.py` | Finds, erases and writes text. numpy, OpenCV, Pillow. Knows nothing about the host. |
-| A1111 / Forge / reForge | `scripts/text_fix_script.py` | The `Text Fix` tab, the model pass, the button under the galleries. |
-| Host page script | `javascript/text_fix.js`, `style.css` | The icon under `Generate`, the switch to the tab. ES5 style. |
-| ComfyUI | `__init__.py`, `comfy_nodes.py` | The `Text Fix` node. A1111-family hosts never import these. |
+| Server | `text_fix/web.py` | The images open in the editor, and the routes the editor calls. The same functions behind FastAPI (A1111 family) and aiohttp (ComfyUI). |
+| Editor | `ui/` | React, TypeScript, Tailwind, shadcn-style parts on Radix, zustand. Built into `ui/dist`, which is kept in the repository. |
+| A1111 / Forge / reForge | `scripts/text_fix_script.py` | Registers the routes; saves the way the host saves; runs the model pass; a hidden button that carries the result into a gallery. |
+| Host page script | `javascript/text_fix.js`, `style.css` | The icon under `Generate`, the button under the gallery, the window the editor opens in. ES5 style. |
+| ComfyUI | `__init__.py`, `comfy_nodes.py`, `comfy_web/text_fix.js` | The node, its `Open editor` button, and the routes. A1111-family hosts never import these. |
 
-Everything the two hosts share is in the core. A host layer turns its own image type into an RGB `uint8` array, calls the core and turns the answer back.
+Everything the two hosts share is in the core and the server. A host layer turns its own image type into an RGB `uint8` array, calls them and turns the answer back.
+
+## The editor and the server
+
+The editor is a page served by the extension at `/text_fix/ui` and shown in an iframe over the host's page. The host page and the editor talk by `postMessage` (`ui/src/bridge.ts`): the host hands over the image (A1111 family) or the node and what it keeps (ComfyUI); the editor asks to close, to send its result to a gallery, or to write its state into the node.
+
+The server keeps each image open in the editor as a `Session`: the image, the lines found on it, the selections worked out so far, the last result, and the images `Use as the image` replaced, for `Undo`.
+
+A selection never travels as pixels. The editor holds a recipe for it: one of the found lines (`{"found": 2}`), or a click (`{"at": [x, y], "reach": 0.3}`), plus the clicks that extended it. The server turns a recipe into a `Selection` of its image and keeps the answer, so asking again is cheap. On the same image a recipe means the same thing every time; that is what lets a ComfyUI node keep its selections as a few bytes of JSON in a widget and work them out again on the next run.
+
+The preview is the core's `replace` run on the server for every change, a moment after the last one; it takes tens of milliseconds. The model pass is the host's (`Host.blend`): img2img inpainting in the A1111 family, the workflow's own nodes in ComfyUI.
 
 ## The core, step by step
 
@@ -56,4 +68,4 @@ Not part of the core. The A1111-family script runs img2img inpainting over `blen
 
 ## What is planned
 
-The Gradio tab is to be replaced by a React editor served by the extension; see [ROADMAP.md](../ROADMAP.md). The core does not change with it.
+See [ROADMAP.md](../ROADMAP.md). The core grows with it; the editor gets the tools for picking and shaping text that the core gains.

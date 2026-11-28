@@ -3,13 +3,30 @@
 The node erases the gibberish text and draws the new one. Its second output is a mask of
 the places it wrote on: feed the image and that mask to an inpainting pass with a low
 denoise (0.25 to 0.35) to have the model blend the letters in.
+
+The text to replace is picked in one of three ways, the first that applies:
+  - the editor (the "Open editor" button), which keeps its selections in the layout widget;
+  - a point (point_x, point_y);
+  - the search over the whole image, one line of `text` for each line found.
 """
+import json
+
 import numpy as np
 import torch
+from PIL import Image
 
-from .text_fix import Look, blend_mask, find_all, list_fonts, locate, parse_color, preview, replace
+from .text_fix import Look, blend_mask, find_all, list_fonts, locate, parse_color, preview, replace, web
 
 AUTO = "auto"
+
+
+def read_layout(layout):
+    """The editor's selections from the node's hidden widget: [{"recipe": ..., "text": ...}]."""
+    try:
+        data = json.loads(layout) if layout else {}
+    except (TypeError, ValueError):
+        data = {}
+    return web.clean_items(data.get("items") if isinstance(data, dict) else None)
 
 
 class TextFix(object):
@@ -20,7 +37,7 @@ class TextFix(object):
             "image": ("IMAGE",),
             "text": ("STRING", {"multiline": True, "default": "", "tooltip": (
                 "One line for each piece of text found, in the order of the numbers on the `found` output. "
-                "An empty line leaves that text as it is.")}),
+                "An empty line leaves that text as it is. Not used once lines are picked in the editor.")}),
             "font": (fonts,),
             "color": ("STRING", {"default": AUTO, "tooltip": "auto: the color of the old letters. Or #rrggbb."}),
             "point_x": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001, "tooltip": (
@@ -42,7 +59,13 @@ class TextFix(object):
             "opacity": ("FLOAT", {"default": 1.0, "min": 0.3, "max": 1.0, "step": 0.01}),
             "soften": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 3.0, "step": 0.1}),
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
-        }}
+            "weight": ("FLOAT", {"default": 0.0, "min": -1.0, "max": 1.0, "step": 0.05, "tooltip": (
+                "Thinner or bolder strokes, used when match_stroke is off.")}),
+            "shift_x": ("FLOAT", {"default": 0.0, "min": -2.0, "max": 2.0, "step": 0.02}),
+            "shift_y": ("FLOAT", {"default": 0.0, "min": -2.0, "max": 2.0, "step": 0.02}),
+            # Written by the editor: the selected lines and their texts. Hidden on the node.
+            "layout": ("STRING", {"default": "", "multiline": False}),
+        }, "hidden": {"unique_id": "UNIQUE_ID"}}
 
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE")
     RETURN_NAMES = ("image", "mask", "found")
@@ -50,26 +73,38 @@ class TextFix(object):
     CATEGORY = "image/postprocessing"
 
     def run(self, image, text, font, color, point_x, point_y, search_area, size=1.0, spread=0.6,
-            match_stroke=True, unevenness=0.0, shading=0.6, opacity=1.0, soften=0.7, seed=0):
+            match_stroke=True, unevenness=0.0, shading=0.6, opacity=1.0, soften=0.7, seed=0, weight=0.0,
+            shift_x=0.0, shift_y=0.0, layout="", unique_id=None):
         look = Look(font_path=list_fonts().get(font),
                     color=None if color.strip().lower() in ("", AUTO) else parse_color(color),
-                    size=size, fill=spread, weight=None if match_stroke else 0.0, uneven=unevenness,
-                    shading=shading, opacity=opacity, soften=soften, seed=seed)
+                    size=size, fill=spread, weight=None if match_stroke else weight, uneven=unevenness,
+                    shading=shading, opacity=opacity, soften=soften, seed=seed, shift_x=shift_x, shift_y=shift_y)
+        items = read_layout(layout)
         lines = text.split("\n")
         frames, masks, views = [], [], []
-        for frame in image:
+        for index, frame in enumerate(image):
             rgb = (frame[..., :3].cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
             height, width = rgb.shape[:2]
-            if point_x > 0 or point_y > 0:
+            if index == 0 and unique_id is not None:
+                web.remember_node_image(unique_id, Image.fromarray(rgb))  # what the editor opens with
+            if items:
+                session = web.Session(Image.fromarray(rgb))
+                found = session.find()
+                jobs = [(session.resolve(item["recipe"]), item["text"]) for item in items]
+                jobs = [(selection, line) for selection, line in jobs if selection is not None]
+                if len(jobs) < len(items):
+                    print("[Text Fix] %d of the lines picked in the editor are not on this image"
+                          % (len(items) - len(jobs)))
+            elif point_x > 0 or point_y > 0:
                 one = locate(rgb, int(point_x * (width - 1)), int(point_y * (height - 1)), reach=search_area)
                 found = [one] if one is not None else []
                 jobs = [(found[0], " ".join(text.split()))] if found else []
             else:
                 found = find_all(rgb)
                 jobs = list(zip(found, lines))
-            if not found:
+            if not found and not items:
                 print("[Text Fix] no text found in the image")
-            view = preview(rgb, found)
+            view = preview(rgb, [selection for selection, _ in jobs] if items else found, found if items else ())
             mask = np.zeros((height, width), bool)
             for selection, line in jobs:
                 if line.strip():
