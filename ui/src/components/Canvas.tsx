@@ -430,7 +430,7 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
                     (item.recipe.paint ?? []).map((line, i) => <StrokeLine key={i} stroke={line} opacity={0.3} />)}
                   <polygon
                     points={points(outline)}
-                    fill={isActive ? 'hsl(var(--chosen) / 0.08)' : 'transparent'}
+                    fill={isActive && !showResult ? 'hsl(var(--chosen) / 0.08)' : 'transparent'}
                     stroke={item.erase ? 'hsl(var(--destructive))' : 'hsl(var(--chosen))'}
                     strokeWidth={stroke * (isActive ? 1.4 : 1)}
                   />
