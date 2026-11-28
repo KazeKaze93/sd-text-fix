@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -248,7 +249,11 @@ class Session(object):
     def find(self):
         # type: () -> List[Selection]
         if self.found is None:
-            self.found = find_all(self.rgb)
+            try:
+                self.found = find_all(self.rgb)
+            except Exception as error:  # the search is a help: a click still works without it
+                sys.stderr.write("text_fix: the search over the image failed: %r\n" % (error,))
+                self.found = []
         return self.found
 
     def resolve(self, recipe):

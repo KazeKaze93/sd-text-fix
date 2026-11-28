@@ -131,7 +131,11 @@ def _fit(along, values, degree, tall):
     coeffs = np.polyfit(along, values, degree)
     off = np.abs(values - np.polyval(coeffs, along))
     keep = off <= max(1.5, 0.2 * tall)
-    if not keep.all() and keep.sum() >= degree + 2:
+    if keep.sum() < degree + 2:
+        # Too few letters agree to leave the rest out: the fit stays the one of all of them,
+        # and all of them count. (With none agreeing, there would be nothing to measure by.)
+        return coeffs, np.ones(len(values), bool)
+    if not keep.all():
         coeffs = np.polyfit(along[keep], values[keep], degree)
     return coeffs, keep
 
