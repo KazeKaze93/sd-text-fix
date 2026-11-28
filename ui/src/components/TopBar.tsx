@@ -1,4 +1,20 @@
-import { Brush, Eye, EyeOff, FolderOpen, Images, MousePointerClick, Plus, Save, ScanSearch, Spline, Undo2, Wand2, X } from 'lucide-react'
+import {
+  Brush,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Grid3x3,
+  Images,
+  MousePointerClick,
+  PenTool,
+  Plus,
+  Save,
+  ScanSearch,
+  Spline,
+  Undo2,
+  Wand2,
+  X,
+} from 'lucide-react'
 
 import { inFrame, tellHost } from '@/bridge'
 import { useStore } from '@/store'
@@ -51,6 +67,16 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
               value: 'brush',
               label: <><Brush /> Brush</>,
               hint: 'Paint over what has to go together with the letters of the active line',
+            },
+            {
+              value: 'path',
+              label: <><PenTool /> Path</>,
+              hint: 'Drag a line for the new text of the active line to follow, from its start to its end',
+            },
+            {
+              value: 'warp',
+              label: <><Grid3x3 /> Warp</>,
+              hint: 'Drag the points of a grid to bend the new letters of the active line, as over a bump or a fold',
             },
           ]}
         />

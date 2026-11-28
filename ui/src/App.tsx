@@ -130,7 +130,7 @@ export default function App() {
       const target = event.target as HTMLElement | null
       const typing = !!target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
       if (event.key === 'Escape' && !typing && !document.querySelector('[data-radix-popper-content-wrapper]')) {
-        if (state.mode === 'brush') state.setMode('new')
+        if (state.mode === 'brush' || state.mode === 'path' || state.mode === 'warp') state.setMode('new')
         else tellHost({ type: 'TF_CLOSE' })
       } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault()

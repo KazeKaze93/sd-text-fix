@@ -24,8 +24,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, PngImagePlugin
 
-from .core import (Look, Selection, blend_mask, erase, find_all, join, locate, paint, parse_color, replace,
-                   reshape, shape_of)
+from .core import (EFFECTS, Look, Selection, blend_mask, erase, find_all, follow_path, join, locate, match_fonts,
+                   paint, parse_color, replace, reshape, shape_of, warp)
 from .fonts import list_fonts
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,8 +43,12 @@ MISSING_PAGE = ("<html><body style='font-family:sans-serif;background:#111;color
 LOOK_DEFAULTS = {
     "font": "Arial Bold", "color": "#ffffff", "ownColor": True, "size": 1.0, "fill": 0.6, "matchWeight": True,
     "weight": 0.0, "uneven": 0.0, "seed": 0, "shading": 0.6, "opacity": 1.0, "soften": 0.7, "shiftX": 0.0,
-    "shiftY": 0.0,
+    "shiftY": 0.0, "twoColors": False, "color2": "#ff5a3c", "split": 1.0, "outline": 0.0,
+    "outlineColor": "#000000", "shadow": 0.0, "shadowColor": "#000000", "shadowX": 0.06, "shadowY": 0.08,
+    "shadowBlur": 0.04, "effect": "none", "effectStrength": 1.0, "relief": 0.0,
 }
+COLOR_KEYS = ("color", "color2", "outlineColor", "shadowColor")
+WARP_ROWS, WARP_COLS = 3, 4  # the grid of a hand warp
 MODEL_DEFAULTS = {
     "strength": 0.3, "steps": 24, "cfg": 5.0, "sampler": "Euler a", "resolution": 1024, "padding": 64,
 }
@@ -52,7 +56,8 @@ LIMITS = {
     "size": (0.5, 2.0), "fill": (0.0, 1.0), "weight": (-1.0, 1.0), "uneven": (0.0, 1.0), "seed": (0, 1000),
     "shading": (0.0, 1.0), "opacity": (0.3, 1.0), "soften": (0.0, 3.0), "shiftX": (-2.0, 2.0), "shiftY": (-2.0, 2.0),
     "strength": (0.05, 0.6), "steps": (4, 60), "cfg": (1.0, 15.0), "resolution": (512, 1536), "padding": (16, 256),
-    "reach": (0.1, 1.0),
+    "reach": (0.1, 1.0), "split": (0.0, 1.0), "outline": (0.0, 0.3), "shadow": (0.0, 1.0), "shadowX": (-0.5, 0.5),
+    "shadowY": (-0.5, 0.5), "shadowBlur": (0.0, 0.5), "effectStrength": (0.0, 1.0), "relief": (0.0, 1.0),
 }
 
 _lock = threading.Lock()
@@ -90,8 +95,11 @@ def clean_look(given):
                 out[key] = value
         else:
             out[key] = _number(value, default, LIMITS.get(key), whole=isinstance(default, int))
-    if parse_color(out["color"]) is None:
-        out["color"] = LOOK_DEFAULTS["color"]
+    for key in COLOR_KEYS:
+        if parse_color(out[key]) is None:
+            out[key] = LOOK_DEFAULTS[key]
+    if out["effect"] not in EFFECTS:
+        out["effect"] = "none"
     return out
 
 
@@ -121,7 +129,12 @@ def make_look(values):
                 size=values["size"], fill=values["fill"], weight=None if values["matchWeight"] else values["weight"],
                 uneven=values["uneven"], seed=values["seed"], shading=values["shading"],
                 opacity=values["opacity"], soften=values["soften"], shift_x=values["shiftX"],
-                shift_y=values["shiftY"])
+                shift_y=values["shiftY"],
+                color2=parse_color(values["color2"]) if values["twoColors"] else None, split=values["split"],
+                outline=values["outline"], outline_color=parse_color(values["outlineColor"]),
+                shadow=values["shadow"], shadow_color=parse_color(values["shadowColor"]),
+                shadow_x=values["shadowX"], shadow_y=values["shadowY"], shadow_blur=values["shadowBlur"],
+                effect=values["effect"], effect_strength=values["effectStrength"], relief=values["relief"])
 
 
 def clean_recipe(given, nested=False):
@@ -136,6 +149,8 @@ def clean_recipe(given, nested=False):
       "extend": [[x, y], ...]           clicks that joined more letters to it
       "shape": {"corners": [[x, y] x4], "bend": b}   the place for the new text, set by hand
       "paint": [{"points": [[x, y], ...], "radius": r}]   brush strokes: more to erase
+      "path": [[x, y], ...]             the new text written along this line instead
+      "warp": [[[dx, dy] x 4] x 3]      the new letters bent by hand: a grid of moves
     """
     if not isinstance(given, dict):
         return None
@@ -177,6 +192,24 @@ def clean_recipe(given, nested=False):
                 kept.append({"points": points, "radius": _number(stroke.get("radius"), 6.0, (1.0, 200.0))})
         if kept:
             recipe["paint"] = kept
+    path = given.get("path")
+    if not nested and isinstance(path, list):
+        points = [_fpoint(point) for point in path[:600]]
+        points = [point for point in points if point is not None]
+        if len(points) >= 2:
+            recipe["path"] = points
+    grid = given.get("warp")
+    if not nested and isinstance(grid, list) and len(grid) == WARP_ROWS:
+        rows = []
+        for row in grid:
+            if not isinstance(row, list) or len(row) != WARP_COLS:
+                break
+            moves = [_fpoint(move) for move in row]
+            if any(move is None or abs(move[0]) > 2000 or abs(move[1]) > 2000 for move in moves):
+                break
+            rows.append(moves)
+        if len(rows) == WARP_ROWS and any(value for row in rows for move in row for value in move):
+            recipe["warp"] = rows
     return recipe
 
 
@@ -322,6 +355,10 @@ class Session(object):
             selection = reshape(selection, recipe["shape"]["corners"], recipe["shape"]["bend"])
         if selection is not None and "paint" in recipe:
             selection = paint(selection, [(stroke["points"], stroke["radius"]) for stroke in recipe["paint"]])
+        if selection is not None and "path" in recipe:
+            selection = follow_path(selection, recipe["path"])
+        if selection is not None and "warp" in recipe:
+            selection = warp(selection, recipe["warp"])
         self.picked[key] = selection
         return selection
 
@@ -368,7 +405,40 @@ def describe(selection):
         "color": "#%02x%02x%02x" % tuple(int(c) for c in selection.color[:3]),
         "width": int(round(selection.width())),
         "height": int(round(selection.height())),
+        "path": getattr(selection, "path", None) is not None,
+        # The middle of the text, through which a hand warp's grid is shown: rows across the
+        # letters from their top to their bottom, columns along the text.
+        "grid": warp_grid(selection),
     }
+
+
+def warp_grid(selection):
+    """Where the points of a hand warp sit before they are moved: WARP_ROWS x WARP_COLS
+    points spread over the text, as the page draws them."""
+    rows = []
+    wide, tall = selection.width(), selection.height()
+    path = getattr(selection, "path", None)
+    for r in range(WARP_ROWS):
+        v = tall * r / (WARP_ROWS - 1)
+        row = []
+        for c in range(WARP_COLS):
+            a = wide * c / (WARP_COLS - 1)
+            if path is not None:
+                lengths = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+                x = np.interp(a, lengths, path[:, 0])
+                y = np.interp(a, lengths, path[:, 1])
+                i = min(len(path) - 2, int(np.searchsorted(lengths, a, side="right")) - 1)
+                ahead = path[max(0, i) + 1] - path[max(0, i)]
+                ahead = ahead / max(1e-6, float(np.linalg.norm(ahead)))
+                point = np.array([x, y]) + np.array([-ahead[1], ahead[0]]) * (v - tall / 2.0)
+            else:
+                top = np.polyval(selection.top, a)
+                bottom = np.polyval(selection.bottom, a)
+                d = top + (bottom - top) * v / tall
+                point = selection.along * (selection.start + a) + selection.down * d
+            row.append([round(float(point[0]), 1), round(float(point[1]), 1)])
+        rows.append(row)
+    return rows
 
 
 def session_payload(session):
@@ -526,6 +596,25 @@ def answer_resolve(body):
     return 200, {"selections": out}
 
 
+def answer_match(body):
+    """The fonts most like the old letters of one selection, closest first."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    recipe = clean_recipe(body.get("recipe"))
+    if recipe is None:
+        return 400, {"error": "Select a line first."}
+    # The letters as they were found: a path or a hand shape moves the new text, not the old.
+    for key in ("path", "warp", "shape", "paint"):
+        recipe.pop(key, None)
+    with session.lock:
+        selection = session.resolve(recipe)
+        if selection is None:
+            return 200, {"fonts": []}
+        ranked = match_fonts(selection, list_fonts())
+    return 200, {"fonts": [{"name": name, "distance": round(distance, 3)} for name, distance in ranked[:5]]}
+
+
 def answer_find(body):
     session, failure = _session_of(body)
     if failure:
@@ -662,6 +751,7 @@ def remember_node_image(node, image):
 POSTS = {
     "/find": answer_find, "/pick": answer_pick, "/resolve": answer_resolve, "/preview": answer_preview,
     "/apply": answer_apply, "/undo": answer_undo, "/settings": answer_settings, "/session/node": answer_node,
+    "/match": answer_match,
 }
 
 

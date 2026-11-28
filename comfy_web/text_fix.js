@@ -14,6 +14,11 @@ const LOOK = {
     shading: "shading", opacity: "opacity", soften: "soften", seed: "seed", weight: "weight",
     shiftX: "shift_x", shiftY: "shift_y",
 };
+// The rest of the look has no widgets: it is kept in the layout widget with the lines.
+const LAYOUT_LOOK = [
+    "twoColors", "color2", "split", "outline", "outlineColor", "shadow", "shadowColor", "shadowX", "shadowY",
+    "shadowBlur", "effect", "effectStrength", "relief",
+];
 
 let overlay = null;
 let frame = null;
@@ -27,13 +32,16 @@ function widget(node, name) {
 /** What the node holds, in the page's terms. */
 function stateOf(node) {
     let items = [];
+    const look = {};
     try {
         const data = JSON.parse(widget(node, LAYOUT)?.value || "{}");
         if (data && Array.isArray(data.items)) items = data.items;
+        if (data && data.look && typeof data.look === "object") {
+            for (const key of LAYOUT_LOOK) if (key in data.look) look[key] = data.look[key];
+        }
     } catch {
         items = [];
     }
-    const look = {};
     for (const [page, name] of Object.entries(LOOK)) {
         const entry = widget(node, name);
         if (entry) look[page] = entry.value;
@@ -58,8 +66,10 @@ function setWidget(node, name, value) {
 function applyState(node, state) {
     if (!node || !state) return;
     const items = Array.isArray(state.items) ? state.items : [];
-    setWidget(node, LAYOUT, items.length ? JSON.stringify({ items }) : "");
     const look = state.look || {};
+    const extra = {};
+    for (const key of LAYOUT_LOOK) if (key in look) extra[key] = look[key];
+    setWidget(node, LAYOUT, JSON.stringify({ items, look: extra }));
     for (const [page, name] of Object.entries(LOOK)) setWidget(node, name, look[page]);
     setWidget(node, "color", look.ownColor ? "auto" : look.color);
     node.setDirtyCanvas?.(true, true);

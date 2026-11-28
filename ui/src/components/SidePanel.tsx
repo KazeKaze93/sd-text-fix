@@ -1,6 +1,7 @@
-import { Brush, Combine, Eraser, LoaderCircle, RotateCcw, Sparkles, Split, X } from 'lucide-react'
+import { Brush, Combine, Eraser, Grid3x3, LoaderCircle, PenTool, RotateCcw, ScanSearch, Sparkles, Split, X } from 'lucide-react'
 
 import { useStore } from '@/store'
+import type { Effect } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Field, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
 import { fontFamilyOf } from '@/fonts'
@@ -8,6 +9,47 @@ import { cn } from '@/lib/utils'
 
 const fixed = (digits: number) => (value: number) => value.toFixed(digits)
 const percent = (value: number) => `${Math.round(value * 100)}%`
+
+const EFFECTS: { value: Effect; label: string }[] = [
+  { value: 'none', label: 'Paint' },
+  { value: 'embroidery', label: 'Embroidery' },
+  { value: 'stencil', label: 'Worn stencil' },
+  { value: 'neon', label: 'Neon' },
+  { value: 'engraving', label: 'Engraving' },
+]
+
+/** A color swatch with its hex code, as the Letters section shows it. */
+function ColorField({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+}) {
+  return (
+    <Field label={label}>
+      <label
+        className={cn(
+          'flex h-8 w-24 cursor-pointer items-center gap-2 rounded-md border border-input px-2',
+          disabled && 'pointer-events-none opacity-50',
+        )}
+      >
+        <input
+          type="color"
+          value={value}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          className="size-5 cursor-pointer appearance-none border-0 bg-transparent p-0 [&::-webkit-color-swatch]:rounded [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
+        />
+        <span className="font-mono text-xs uppercase">{value}</span>
+      </label>
+    </Field>
+  )
+}
 
 function Lines() {
   const items = useStore((state) => state.items)
@@ -21,6 +63,8 @@ function Lines() {
   const clearStrokes = useStore((state) => state.clearStrokes)
   const joinItems = useStore((state) => state.joinItems)
   const splitItem = useStore((state) => state.splitItem)
+  const clearPath = useStore((state) => state.clearPath)
+  const clearWarp = useStore((state) => state.clearWarp)
   const look = useStore((state) => state.look)
 
   return (
@@ -120,6 +164,20 @@ function Lines() {
                       </Button>
                     </Tooltip>
                   )}
+                  {item.recipe.path && (
+                    <Tooltip content="Write the new text where the old one was again, not along the drawn path">
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void clearPath(item.key)}>
+                        <PenTool className="size-3" /> Path
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {item.recipe.warp && (
+                    <Tooltip content="Undo the hand warp of the letters">
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void clearWarp(item.key)}>
+                        <Grid3x3 className="size-3" /> Warp
+                      </Button>
+                    </Tooltip>
+                  )}
                   {item.recipe.join && (
                     <Tooltip content="Take the block apart into its lines again">
                       <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void splitItem(item.key)}>
@@ -141,18 +199,56 @@ function Letters() {
   const options = useStore((state) => state.options)
   const look = useStore((state) => state.look)
   const setLook = useStore((state) => state.setLook)
+  const items = useStore((state) => state.items)
+  const active = useStore((state) => state.active)
+  const matches = useStore((state) => state.matches)
+  const matching = useStore((state) => state.matching)
+  const matchFonts = useStore((state) => state.matchFonts)
   const fonts = options?.fonts ?? [look.font]
+  const target = items.find((item) => item.key === active) ?? items[items.length - 1]
+  const shown = matches && target && matches.key === target.key ? matches.fonts : null
 
   return (
     <Section title="Letters">
       <Field label="Font">
-        <Select
-          value={look.font}
-          onValueChange={(font) => setLook({ font })}
-          options={fonts}
-          renderOption={(font) => <span style={{ fontFamily: fontFamilyOf(font) }}>{font}</span>}
-        />
+        <div className="flex gap-2">
+          <div className="min-w-0 flex-1">
+            <Select
+              value={look.font}
+              onValueChange={(font) => setLook({ font })}
+              options={fonts}
+              renderOption={(font) => <span style={{ fontFamily: fontFamilyOf(font) }}>{font}</span>}
+            />
+          </div>
+          <Tooltip content="Find the fonts most like the old letters of the active line">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8"
+              disabled={!target || matching}
+              onClick={() => target && void matchFonts(target.key)}
+            >
+              {matching ? <LoaderCircle className="animate-spin" /> : <ScanSearch />} Match
+            </Button>
+          </Tooltip>
+        </div>
       </Field>
+      {shown && shown.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {shown.map((match, index) => (
+            <Button
+              key={match.name}
+              variant={match.name === look.font ? 'secondary' : 'ghost'}
+              size="sm"
+              className="h-7 border px-2 text-[13px]"
+              style={{ fontFamily: fontFamilyOf(match.name) }}
+              onClick={() => setLook({ font: match.name })}
+            >
+              {index + 1}. {match.name}
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="flex items-end gap-3">
         <Field label="Color">
           <label
@@ -179,6 +275,27 @@ function Letters() {
           />
         </div>
       </div>
+      <SwitchField
+        label="Second color"
+        hint="The lower part of each line in a second color, as on signs and logos"
+        checked={look.twoColors}
+        onChange={(twoColors) => setLook({ twoColors })}
+      />
+      {look.twoColors && (
+        <div className="grid grid-cols-[auto_1fr] items-end gap-3">
+          <ColorField label="Lower color" value={look.color2} onChange={(color2) => setLook({ color2 })} />
+          <SliderField
+            label="Sharp / smooth"
+            hint="0: the two colors meet at the middle of the line; 100%: one runs into the other"
+            value={look.split}
+            onChange={(split) => setLook({ split })}
+            min={0}
+            max={1}
+            step={0.05}
+            format={percent}
+          />
+        </div>
+      )}
       <SliderField
         label="Size"
         hint="1.00 gives letters as tall as the old ones"
@@ -240,6 +357,100 @@ function Letters() {
   )
 }
 
+function OutlineAndShadow() {
+  const look = useStore((state) => state.look)
+  const setLook = useStore((state) => state.setLook)
+  return (
+    <Section title="Outline and shadow" defaultOpen={look.outline > 0 || look.shadow > 0}>
+      <div className="grid grid-cols-[auto_1fr] items-end gap-3">
+        <ColorField label="Outline" value={look.outlineColor} onChange={(outlineColor) => setLook({ outlineColor })} />
+        <SliderField
+          label="Width"
+          hint="In letter heights; 0 for no outline"
+          value={look.outline}
+          onChange={(outline) => setLook({ outline })}
+          min={0}
+          max={0.3}
+          step={0.005}
+          format={fixed(3)}
+        />
+      </div>
+      <div className="grid grid-cols-[auto_1fr] items-end gap-3">
+        <ColorField label="Shadow" value={look.shadowColor} onChange={(shadowColor) => setLook({ shadowColor })} />
+        <SliderField
+          label="Strength"
+          hint="0 for no shadow"
+          value={look.shadow}
+          onChange={(shadow) => setLook({ shadow })}
+          min={0}
+          max={1}
+          step={0.05}
+          format={percent}
+        />
+      </div>
+      <div className="grid grid-cols-3 gap-3">
+        <SliderField
+          label="Right"
+          value={look.shadowX}
+          onChange={(shadowX) => setLook({ shadowX })}
+          min={-0.5}
+          max={0.5}
+          step={0.01}
+          format={fixed(2)}
+          disabled={!look.shadow}
+        />
+        <SliderField
+          label="Down"
+          value={look.shadowY}
+          onChange={(shadowY) => setLook({ shadowY })}
+          min={-0.5}
+          max={0.5}
+          step={0.01}
+          format={fixed(2)}
+          disabled={!look.shadow}
+        />
+        <SliderField
+          label="Blur"
+          value={look.shadowBlur}
+          onChange={(shadowBlur) => setLook({ shadowBlur })}
+          min={0}
+          max={0.5}
+          step={0.01}
+          format={fixed(2)}
+          disabled={!look.shadow}
+        />
+      </div>
+    </Section>
+  )
+}
+
+function Material() {
+  const look = useStore((state) => state.look)
+  const setLook = useStore((state) => state.setLook)
+  const label = EFFECTS.find((effect) => effect.value === look.effect)?.label ?? 'Paint'
+  return (
+    <Section title="Material" defaultOpen={look.effect !== 'none'}>
+      <Field label="The letters are" hint="Paint, or a material with a look of its own">
+        <Select
+          value={label}
+          onValueChange={(chosen) => setLook({ effect: EFFECTS.find((effect) => effect.label === chosen)?.value ?? 'none' })}
+          options={EFFECTS.map((effect) => effect.label)}
+        />
+      </Field>
+      <SliderField
+        label="Strength"
+        value={look.effectStrength}
+        onChange={(effectStrength) => setLook({ effectStrength })}
+        min={0}
+        max={1}
+        step={0.05}
+        format={percent}
+        disabled={look.effect === 'none'}
+      />
+    </Section>
+  )
+}
+
 function Surface() {
   const look = useStore((state) => state.look)
   const setLook = useStore((state) => state.setLook)
@@ -264,6 +475,16 @@ function Surface() {
         hint="Where the surface under a letter is brighter or darker, so is the letter"
         value={look.shading}
         onChange={(shading) => setLook({ shading })}
+        min={0}
+        max={1}
+        step={0.05}
+        format={percent}
+      />
+      <SliderField
+        label="Follow the folds"
+        hint="The letters bend with the folds and bumps of the surface, as its light and shadow show them"
+        value={look.relief}
+        onChange={(relief) => setLook({ relief })}
         min={0}
         max={1}
         step={0.05}
@@ -396,6 +617,8 @@ export function SidePanel() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <Lines />
         <Letters />
+        <OutlineAndShadow />
+        <Material />
         <Surface />
         <ModelPass />
       </div>
