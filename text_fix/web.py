@@ -24,7 +24,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, PngImagePlugin
 
-from .core import Look, Selection, blend_mask, find_all, locate, parse_color, replace
+from .core import (Look, Selection, blend_mask, erase, find_all, join, locate, paint, parse_color, replace,
+                   reshape, shape_of)
 from .fonts import list_fonts
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -123,12 +124,18 @@ def make_look(values):
                 shift_y=values["shiftY"])
 
 
-def clean_recipe(given):
-    # type: (Any) -> Optional[Dict[str, Any]]
+def clean_recipe(given, nested=False):
+    # type: (Any, bool) -> Optional[Dict[str, Any]]
     """A recipe from the page, or None when it is not one.
 
-    {"found": index} or {"at": [x, y]}, with "reach" for a click, and "extend": [[x, y], ...]
-    for the clicks that joined more letters to it.
+    Where the letters come from, one of:
+      {"found": index}                  one of the lines the search found
+      {"at": [x, y], "reach": r}        a click
+      {"join": [recipe, ...]}           several lines taken as one block
+    and, on top of that:
+      "extend": [[x, y], ...]           clicks that joined more letters to it
+      "shape": {"corners": [[x, y] x4], "bend": b}   the place for the new text, set by hand
+      "paint": [{"points": [[x, y], ...], "radius": r}]   brush strokes: more to erase
     """
     if not isinstance(given, dict):
         return None
@@ -138,16 +145,51 @@ def clean_recipe(given):
     elif _point(given.get("at")) is not None:
         recipe["at"] = _point(given["at"])
         recipe["reach"] = _number(given.get("reach"), 0.3, LIMITS["reach"])
+    elif not nested and isinstance(given.get("join"), list):
+        parts = [clean_recipe(part, nested=True) for part in given["join"][:12]]
+        parts = [part for part in parts if part is not None]
+        if not parts:
+            return None
+        recipe["join"] = parts
     else:
         return None
     extend = given.get("extend")
-    if isinstance(extend, list):
+    if isinstance(extend, list) and "join" not in recipe:
         points = [_point(item) for item in extend[:20]]
         points = [point for point in points if point is not None]
         if points:
             recipe["extend"] = points
             recipe["reach"] = _number(given.get("reach"), 0.3, LIMITS["reach"])
+    shape = given.get("shape")
+    if not nested and isinstance(shape, dict) and isinstance(shape.get("corners"), list) and len(shape["corners"]) == 4:
+        corners = [_fpoint(corner) for corner in shape["corners"]]
+        if all(corner is not None for corner in corners):
+            recipe["shape"] = {"corners": corners, "bend": _number(shape.get("bend"), 0.0, (-5000.0, 5000.0))}
+    strokes = given.get("paint")
+    if not nested and isinstance(strokes, list):
+        kept = []
+        for stroke in strokes[:60]:
+            if not isinstance(stroke, dict) or not isinstance(stroke.get("points"), list):
+                continue
+            points = [_point(point) for point in stroke["points"][:400]]
+            points = [point for point in points if point is not None]
+            if points:
+                kept.append({"points": points, "radius": _number(stroke.get("radius"), 6.0, (1.0, 200.0))})
+        if kept:
+            recipe["paint"] = kept
     return recipe
+
+
+def _fpoint(value):
+    """A point with its fractions kept to a tenth of a pixel: corners dragged by hand."""
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        try:
+            x, y = round(float(value[0]), 1), round(float(value[1]), 1)
+        except (TypeError, ValueError):
+            return None
+        if -100000 < x < 100000 and -100000 < y < 100000 and x == x and y == y:
+            return [x, y]
+    return None
 
 
 def _point(value):
@@ -163,7 +205,8 @@ def _point(value):
 
 def clean_items(given):
     # type: (Any) -> List[Dict[str, Any]]
-    """[{"recipe": ..., "text": ...}] in the order of their numbers; broken entries are dropped."""
+    """[{"recipe": ..., "text": ..., "erase": bool}] in the order of their numbers; broken
+    entries are dropped. "erase": the old letters go and nothing is written in their place."""
     items = []
     for entry in (given if isinstance(given, list) else [])[:50]:
         if not isinstance(entry, dict):
@@ -171,7 +214,8 @@ def clean_items(given):
         recipe = clean_recipe(entry.get("recipe"))
         text = entry.get("text")
         if recipe is not None:
-            items.append({"recipe": recipe, "text": text if isinstance(text, str) else ""})
+            items.append({"recipe": recipe, "text": text[:2000] if isinstance(text, str) else "",
+                          "erase": bool(entry.get("erase"))})
     return items
 
 
@@ -263,7 +307,9 @@ class Session(object):
         if key in self.picked:
             return self.picked[key]
         reach = recipe.get("reach", 0.3)
-        if "found" in recipe:
+        if "join" in recipe:
+            selection = join([self.resolve(part) for part in recipe["join"]])
+        elif "found" in recipe:
             found = self.find()
             selection = found[recipe["found"]] if recipe["found"] < len(found) else None
         else:
@@ -272,6 +318,10 @@ class Session(object):
             if selection is None:
                 break
             selection = locate(self.rgb, x, y, reach=reach, add_to=selection)
+        if selection is not None and "shape" in recipe:
+            selection = reshape(selection, recipe["shape"]["corners"], recipe["shape"]["bend"])
+        if selection is not None and "paint" in recipe:
+            selection = paint(selection, [(stroke["points"], stroke["radius"]) for stroke in recipe["paint"]])
         self.picked[key] = selection
         return selection
 
@@ -309,9 +359,12 @@ def result_image(session_id):
 def describe(selection):
     # type: (Selection) -> Dict[str, Any]
     """A selection as the page draws it: its outline, its box and the color of its letters."""
+    corners, bend = shape_of(selection)
     return {
         "outline": [[round(float(x), 1), round(float(y), 1)] for x, y in selection.outline_points()],
         "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in selection.quad],
+        "corners": [[round(float(x), 1), round(float(y), 1)] for x, y in corners],
+        "bend": round(bend, 1),
         "color": "#%02x%02x%02x" % tuple(int(c) for c in selection.color[:3]),
         "width": int(round(selection.width())),
         "height": int(round(selection.height())),
@@ -344,17 +397,18 @@ def session_png(session, which):
 
 def draw(session, items, look):
     # type: (Session, List[Dict[str, Any]], Look) -> Tuple[Optional[np.ndarray], List[Selection]]
-    """The session's image with every item that has text drawn in. (None, []) when none has."""
+    """The session's image with every item done: new text drawn in, or the old letters only
+    erased. Items with neither are left as they are. (None, []) when nothing was done."""
     rgb = session.rgb
     done = []
     for item in items:
-        text = " ".join(item["text"].split())
-        if not text:
+        text = item["text"] if item["text"].strip() else ""
+        if not text and not item.get("erase"):
             continue
         selection = session.resolve(item["recipe"])
         if selection is None:
             continue
-        rgb = replace(rgb, selection, text, look)
+        rgb = erase(rgb, selection) if item.get("erase") else replace(rgb, selection, text, look)
         done.append(selection)
     return (rgb if done else None), done
 
@@ -438,8 +492,11 @@ def answer_pick(body):
     reach = _number(body.get("reach"), 0.3, LIMITS["reach"])
     extend = clean_recipe(body.get("extend"))
     with session.lock:
+        if extend is not None and "join" in extend:
+            return 400, {"error": "A block of joined lines cannot be extended: extend its lines before joining."}
         if extend is not None:
             recipe = dict(extend)
+            recipe.pop("shape", None)  # the letters change, so does their place
             recipe["extend"] = list(extend.get("extend", [])) + [point]
             recipe["reach"] = reach
         else:
@@ -507,7 +564,7 @@ def answer_blend(body, host):
     with session.lock:
         rgb, done = draw(session, items, look)
         if rgb is None:
-            return 400, {"error": "Type the new text first."}
+            return 400, {"error": "Type the new text first, or mark a line as erase only."}
         result = Image.fromarray(rgb)
         try:
             for selection in done:

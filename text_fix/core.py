@@ -33,6 +33,23 @@ class Selection(object):
         self.top = top
         self.bottom = bottom
         self.score = 0.0
+        # What erasing goes by: the height and the area of the old letters. They differ from
+        # height() and outline_points() once the place for the new text is set by hand, or
+        # when several lines are taken as one block.
+        self.letters = None  # type: Optional[float]
+        self.letters_outline = None  # type: Optional[np.ndarray]
+
+    def letters_height(self):
+        return self.letters if self.letters is not None else self.height()
+
+    def letters_area(self):
+        return self.letters_outline if self.letters_outline is not None else self.outline_points()
+
+    def carry(self, other):
+        """Take over the letters' own size and area from the selection this one was made from."""
+        self.letters = other.letters_height()
+        self.letters_outline = other.letters_area()
+        return self
 
     def width(self):
         return float(np.linalg.norm(self.quad[1] - self.quad[0]))
@@ -52,6 +69,103 @@ class Selection(object):
     def contains(self, x, y):
         polygon = np.round(self.outline_points()).astype(np.int32)
         return cv2.pointPolygonTest(polygon, (float(x), float(y)), False) >= 0
+
+
+def shape_of(selection):
+    # type: (Selection) -> Tuple[np.ndarray, float]
+    """The selection as the editor's handles show it: four corners (top left, top right,
+    bottom right, bottom left, as the text reads) and a bend. The bend is how far the
+    middle of the line lies above the straight line between its ends, in pixels."""
+    wide = selection.width()
+    ends = np.array([0.0, wide])
+    top = np.polyval(selection.top, ends)
+    bottom = np.polyval(selection.bottom, ends)
+    a = selection.start + ends
+    corners = np.array([selection.along * a[0] + selection.down * top[0],
+                        selection.along * a[1] + selection.down * top[1],
+                        selection.along * a[1] + selection.down * bottom[1],
+                        selection.along * a[0] + selection.down * bottom[0]])
+    middle = wide / 2.0
+    straight_top = (top[0] + top[1]) / 2.0
+    straight_bottom = (bottom[0] + bottom[1]) / 2.0
+    bend = ((straight_top - np.polyval(selection.top, middle))
+            + (straight_bottom - np.polyval(selection.bottom, middle))) / 2.0
+    return corners, float(bend)
+
+
+def reshape(selection, corners, bend=0.0):
+    # type: (Selection, Sequence[Sequence[float]], float) -> Selection
+    """The same letters to erase, with the place for the new text set by hand: four corners
+    as the text reads, and a bend that lifts the middle of the line (or lowers it, when
+    negative). The top edge runs from the first corner to the second; the bottom edge from
+    the fourth to the third, so the text may grow or shrink along the line."""
+    c = np.asarray(corners, np.float64).reshape(4, 2)
+    along = c[1] - c[0]
+    wide = float(np.linalg.norm(along))
+    if wide < 2:
+        return selection
+    along = along / wide
+    down = np.array([-along[1], along[0]])
+    start = float(c[0] @ along)
+    top_d = float(c[0] @ down)
+    a3, d3 = float(c[3] @ along) - start, float(c[3] @ down)
+    a2, d2 = float(c[2] @ along) - start, float(c[2] @ down)
+    slope = (d2 - d3) / (a2 - a3) if abs(a2 - a3) > 1e-6 else 0.0
+    curve = np.array([4.0 * bend / wide ** 2, -4.0 * bend / wide, 0.0])  # 0 at the ends, -bend in the middle
+    top = curve + np.array([0.0, 0.0, top_d])
+    bottom = curve + np.array([0.0, slope, d3 - slope * a3])
+    steps = np.linspace(0.0, wide, 9)
+    if (np.polyval(bottom, steps) - np.polyval(top, steps)).min() < 2:
+        return selection  # turned inside out: keep what there was
+    return Selection(selection.mask, c, selection.color, along, down, start, top, bottom).carry(selection)
+
+
+def join(selections):
+    # type: (Sequence[Optional[Selection]]) -> Optional[Selection]
+    """Several lines taken as one block (the lines of a speech bubble, of a sign): their
+    letters together, in one straight box along the first line. The new text for it may
+    have line breaks."""
+    selections = [selection for selection in selections if selection is not None]
+    if not selections:
+        return None
+    if len(selections) == 1:
+        return selections[0]
+    first = selections[0]
+    mask = np.zeros_like(first.mask)
+    for selection in selections:
+        mask |= selection.mask
+    ys, xs = np.nonzero(mask)
+    points = np.stack([xs, ys], axis=1).astype(np.float64)
+    a, d = points @ first.along, points @ first.down
+    start, wide = float(a.min()), float(a.max() + 1 - a.min())
+    top, bottom = float(d.min()), float(d.max() + 1)
+    quad = np.array([first.along * p + first.down * q for p, q in
+                     [(start, top), (start + wide, top), (start + wide, bottom), (start, bottom)]])
+    block = Selection(mask, quad, first.color, first.along, first.down, start, np.array([top]), np.array([bottom]))
+    # Erasing goes by the height of one line, not of the whole block, and by the area of the
+    # lines themselves.
+    block.letters = float(np.median([selection.letters_height() for selection in selections]))
+    outlines = [np.round(selection.letters_area()).astype(np.int32) for selection in selections]
+    hull = cv2.convexHull(np.concatenate(outlines).reshape(-1, 1, 2))
+    block.letters_outline = hull.reshape(-1, 2).astype(np.float64)
+    return block
+
+
+def paint(selection, strokes):
+    # type: (Selection, Sequence[Tuple[Sequence[Sequence[float]], float]]) -> Selection
+    """More to erase with the letters: brush strokes, each (points, radius)."""
+    if not strokes:
+        return selection
+    mask = selection.mask.astype(np.uint8)
+    for points, radius in strokes:
+        line = np.round(np.asarray(points, np.float64)).astype(np.int32).reshape(-1, 1, 2)
+        size = max(1, int(round(radius)))
+        if len(line) > 1:
+            cv2.polylines(mask, [line], False, 1, 2 * size, cv2.LINE_8)
+        for point in (line[0, 0], line[-1, 0]):
+            cv2.circle(mask, (int(point[0]), int(point[1])), size, 1, -1)
+    return Selection(mask > 0, selection.quad, selection.color, selection.along, selection.down, selection.start,
+                     selection.top, selection.bottom).carry(selection)
 
 
 def _passes(gray, side):
@@ -247,8 +361,30 @@ def locate(rgb, x, y, reach=0.3, add_to=None):
     full = np.zeros((height, width), bool)
     full[y0:y1, x0:x1] = best[1]
     if add_to is not None:
+        # The user said this belongs to the line: no test of its looks.
         return _selection(rgb, full | add_to.mask, best[2], add_to.color)
-    return _selection(rgb, full, best[2])
+    selection = _selection(rgb, full, best[2])
+    return selection if _looks_like_text(selection, min(height, width)) else None
+
+
+def _looks_like_text(selection, side):
+    """Whether a selection made from a click looks like a line of text at all.
+
+    A click on a face, a fold or a patch of grass also finds marks that stand out. A line of
+    text differs from those in ways that are easy to measure: it is several marks rather
+    than one, of about one height; they fill a fair share of their box; the box is wider
+    than tall and not huge next to the picture.
+    """
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(selection.mask.astype(np.uint8), connectivity=8)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    if not len(areas):
+        return False
+    marks = areas >= max(8, 0.02 * areas.max())
+    heights = stats[1:, cv2.CC_STAT_HEIGHT][marks]
+    wide, tall = selection.width(), max(1.0, selection.height())
+    cover = selection.mask.sum() / max(1.0, wide * tall)
+    return bool(marks.sum() >= 2 and cover >= 0.12 and wide >= 1.2 * tall and tall <= 0.25 * side
+                and float(np.std(heights)) <= 0.33 * float(np.mean(heights)))
 
 
 def _locate_in(rgb, x, y, window_box):
@@ -375,7 +511,7 @@ def find_all(rgb, limit=12):
 def erase(rgb, selection):
     # type: (np.ndarray, Selection) -> np.ndarray
     """Paint the letters over with what surrounds them."""
-    tall = selection.height()
+    tall = selection.letters_height()
     grow = int(max(2, round(0.12 * tall)))
     letters = selection.mask
     mask = cv2.dilate(letters.astype(np.uint8),
@@ -393,7 +529,7 @@ def erase(rgb, selection):
     # a letter. (Without that limit a light stripe of the surface itself is taken for text,
     # and what is painted in its place is whatever dark thing lies beside it.)
     area = np.zeros(mask.shape, np.uint8)
-    cv2.fillPoly(area, [np.round(selection.outline_points() - (x0, y0)).astype(np.int32)], 1)
+    cv2.fillPoly(area, [np.round(selection.letters_area() - (x0, y0)).astype(np.int32)], 1)
     close = int(max(3, round(0.3 * tall)))
     area &= cv2.dilate(letters[y0:y1, x0:x1].astype(np.uint8),
                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close + 1, 2 * close + 1)))
@@ -604,19 +740,44 @@ def _text_tile(text, look, tall, wide, old_stroke):
     return np.asarray(tile)
 
 
+LEADING = 0.45  # the gap between lines, in capital heights
+
+
+def _lines_tile(lines, look, tall, wide, old_stroke):
+    """Like _text_tile, for one line or several: the lines share the height of the old text,
+    one under the other, each centered."""
+    if len(lines) == 1:
+        return _text_tile(lines[0], look, tall, wide, old_stroke)
+    count = len(lines)
+    line_tall = max(4, int(tall / (count + (count - 1) * LEADING)))
+    room = int(round(ROOM * tall))
+    out = np.zeros((tall + 2 * room, wide), np.uint8)
+    line_room = int(round(ROOM * line_tall))
+    used = count * line_tall + (count - 1) * LEADING * line_tall
+    top = room + (tall - used) / 2.0
+    for index, line in enumerate(lines):
+        part = _text_tile(line, look, line_tall, wide, old_stroke)
+        y = int(round(top + index * line_tall * (1 + LEADING))) - line_room
+        y0, y1 = max(0, y), min(out.shape[0], y + part.shape[0])
+        if y1 > y0:
+            np.maximum(out[y0:y1], part[y0 - y:y1 - y], out=out[y0:y1])
+    return out
+
+
 def write(rgb, selection, text, look=None):
     # type: (np.ndarray, Selection, str, Optional[Look]) -> np.ndarray
     """Draw `text` where the old text was: same place, size, slant, bend, color and stroke,
     lit the way the surface under it is lit."""
     look = look or Look()
-    text = " ".join(text.split())
-    if not text:
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    lines = [line for line in lines if line]
+    if not lines:
         return rgb
     wide = max(2, int(round(selection.width())))
     tall = max(2, int(round(selection.height())))
     ys, xs = np.nonzero(selection.mask)
-    old = selection.mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    tile = _text_tile(text, look, tall * DRAWN, wide * DRAWN, _stroke(old) / float(tall))
+    old = selection.mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1] if len(ys) else selection.mask[:1, :1]
+    tile = _lines_tile(lines, look, tall * DRAWN, wide * DRAWN, _stroke(old) / float(tall))
     tile = cv2.resize(tile, (wide * KEPT, int(round(tall * (1 + 2 * ROOM))) * KEPT), interpolation=cv2.INTER_AREA)
 
     # For every pixel near the text: where in the flat tile it takes its value from.
@@ -672,10 +833,12 @@ def replace(rgb, selection, text, look=None):
 
 
 def blend_mask(shape, selection):
-    """The area handed to the model to blend the new text in: the text with a margin."""
+    """The area handed to the model to blend the new text in: the new text and the place of
+    the old letters, with a margin as wide as a share of a line of the old letters."""
     mask = np.zeros(shape[:2], np.uint8)
     cv2.fillPoly(mask, [np.round(selection.outline_points()).astype(np.int32)], 255)
-    grow = int(max(3, round(0.4 * selection.height())))
+    cv2.fillPoly(mask, [np.round(selection.letters_area()).astype(np.int32)], 255)
+    grow = int(max(3, round(0.4 * selection.letters_height())))
     mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
     return mask > 0
 

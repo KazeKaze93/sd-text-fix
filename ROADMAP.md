@@ -23,11 +23,11 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 ## Picking the text
 
-- [ ] Handles on the selection: drag its corners and its bend with the mouse when the search got it wrong.
-- [ ] An eraser brush: paint over what has to go together with the text.
+- [x] Handles on the selection: drag its corners and its bend with the mouse when the search got it wrong.
+- [x] An eraser brush: paint over what has to go together with the text.
 - [ ] An optional neural text detector, for handwritten and faint text.
 - [ ] Reading the old text and putting it in the text field as a start.
-- [ ] The lines of a speech bubble taken as one block, with line breaks.
+- [x] The lines of a speech bubble taken as one block, with line breaks.
 
 ## The look of the text
 
@@ -37,8 +37,8 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 - [ ] Material effects: embroidery, a worn stencil, neon, engraving.
 - [ ] Text along any curve, drawn with one stroke.
 - [ ] Text laid over relief: letters that wrap over a rounded, uneven surface (a ball, a mug, a bent sleeve, body paint), bent and foreshortened by its shape rather than by one curve. A warp grid to fit by hand, and the shape guessed from the surface's light and shadow.
-- [ ] Line breaks inside one selection.
-- [ ] Erase only, with no new text.
+- [x] Line breaks inside one selection.
+- [x] Erase only, with no new text.
 
 ## Working with the model
 
@@ -62,6 +62,6 @@ These are bugs and rough edges rather than features, and are worked on alongside
 
 - The search takes hair, collars and tiles for text now and then.
 - Large decorative lettering is found in parts.
-- A click away from any text can now and then select a large patch that is not text (an edge of a sleeve, a stretch of grass).
+- A click away from any text could select a large patch that is not text; a click now has to land on something that looks like a line of text, but a lock of hair can still pass.
 - The model pass can change a letter at a higher strength.
 - A1111, Forge and ComfyUI are not yet tested as thoroughly as reForge.

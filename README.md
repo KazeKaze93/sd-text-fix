@@ -18,6 +18,9 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 - [Quick start](#quick-start)
 - [The editor](#the-editor)
 - [Several lines at once](#several-lines-at-once)
+- [Shaping the selection](#shaping-the-selection)
+- [A block of lines](#a-block-of-lines)
+- [Erasing](#erasing)
 - [Settings](#settings)
 - [The model pass](#the-model-pass)
 - [ComfyUI](#comfyui)
@@ -109,7 +112,29 @@ Switch the click to `Add a line` and click each text in turn. They are numbered 
 
 ![Three lines selected and replaced](docs/images/lines.jpg)
 
-When the search splits one line in two, or a click misses a letter, switch to `Extend` and click the missing part: it joins the last line.
+When the search splits one line in two, or a click misses a letter, switch to `Extend` and click the missing part: it joins the active line.
+
+## Shaping the selection
+
+The selected line you work on (the active one, with a frame in the side panel) has handles:
+
+| | |
+|---|---|
+| **The four corners** | Where the new text goes. Pull one corner to make the text taller at that end, or to fit it to a sign seen at an angle. |
+| **The round handle above the line** | The bend: drag it up or down and the line arcs over a mug, a banner, a sleeve. |
+| **The handle in the middle** | Moves the whole place for the text. |
+
+The handles change only where the new text is written: the old letters are erased where they were. `Shape` in the line's row puts the place back where the letters gave it. A click on a selected line makes it the active one.
+
+## A block of lines
+
+The lines of a speech bubble or a sign belong together. Select them with `Add a line`, then press `Join` in the `Text` header: they become one block, with one text field. A line break in it starts a new line of the new text; the lines share the block's height and each is centered. `Split` takes the block apart again.
+
+## Erasing
+
+`Erase only` in a line's row erases the old letters and writes nothing in their place.
+
+What the search left behind (a stray letter, an underline, a mark next to the text) is painted over with the `Brush`: pick the line, switch to `Brush`, set its size and paint. The strokes are erased together with that line's letters. `Strokes` in the line's row removes them; `Esc` leaves the brush.
 
 ## Settings
 
@@ -117,7 +142,7 @@ When the search splits one line in two, or a click misses a letter, switch to `E
 
 | | |
 |---|---|
-| Select, Add a line, Extend | What a click on the image does: select one line and only it; add one more line; join a missed letter or a second word to the last line. |
+| Select, Add a line, Extend, Brush | What a click on the image does: select one line and only it; add one more line; join a missed letter or a second word to the active line; paint over what has to be erased with the active line. |
 | Find text | Looks for text over the whole image again. It also runs by itself when an image arrives. |
 | The eye | Hides the yellow outlines when they are in the way. |
 | Reach | How far from a click the letters are looked for. It grows by itself when the line runs out of it. |
@@ -126,8 +151,9 @@ When the search splits one line in two, or a click misses a letter, switch to `E
 
 | | |
 |---|---|
-| The fields | One for each selected line, in the font chosen below. The swatch shows the color the letters will have. |
-| Clear | Unselects everything. |
+| The fields | One for each selected line, in the font chosen below. A line break starts a new line of text. The swatch shows the color the letters will have. |
+| Erase only, Shape, Strokes, Split | Under each field: erase without writing; undo the hand-set shape; remove the brush strokes; take a block apart. |
+| Join, Clear | In the header: take all the selected lines as one block; unselect everything. |
 
 **Letters**
 

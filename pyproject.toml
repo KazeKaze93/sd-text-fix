@@ -1,7 +1,7 @@
 [project]
 name = "sd-text-fix"
 description = "Replaces the gibberish text an image model draws on clothes, signs and equipment: finds it, erases it and writes your text in its place."
-version = "0.4.0"
+version = "0.5.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
 dependencies = ["numpy", "opencv-python", "Pillow>=9.2"]

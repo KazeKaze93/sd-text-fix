@@ -3,7 +3,7 @@ import { ImageUp, LoaderCircle, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 
 import { api } from '@/api'
 import { useStore } from '@/store'
-import type { Point, Shape } from '@/types'
+import type { Item, Point, Shape, Stroke } from '@/types'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, Tooltip } from '@/components/ui/controls'
 import { cn } from '@/lib/utils'
@@ -11,12 +11,26 @@ import { cn } from '@/lib/utils'
 const MIN_ZOOM = 0.05
 const MAX_ZOOM = 8
 const DRAG = 4 // pixels the pointer may move and still make a click
+const HANDLE = 6 // radius of a handle, in screen pixels
 
 interface View {
   scale: number
   x: number
   y: number
 }
+
+/** The place for the new text as the handles set it. */
+interface Draft {
+  corners: Point[]
+  bend: number
+}
+
+type Grip = 0 | 1 | 2 | 3 | 'bend' | 'move'
+
+type Gesture =
+  | { kind: 'pan'; x: number; y: number; view: View; moved: boolean; button: number }
+  | { kind: 'handle'; key: string; grip: Grip; start: Point; draft: Draft }
+  | { kind: 'brush'; key: string; points: Point[] }
 
 function points(outline: Point[]) {
   return outline.map(([x, y]) => `${x},${y}`).join(' ')
@@ -43,10 +57,142 @@ function covered(shape: Shape, chosen: Shape[]) {
   return chosen.some((other) => inside(middle, other.outline))
 }
 
+/** The unit vector across the line, pointing from its top to its bottom. */
+function downOf(corners: Point[]): Point {
+  const ax = corners[1][0] - corners[0][0]
+  const ay = corners[1][1] - corners[0][1]
+  const length = Math.hypot(ax, ay) || 1
+  return [-ay / length, ax / length]
+}
+
+/** The outline the server will draw for these handles: straight edges lifted in the middle by the bend. */
+function outlineOf({ corners, bend }: Draft, steps = 24): Point[] {
+  const [c0, c1, c2, c3] = corners
+  const down = downOf(corners)
+  const edge = (from: Point, to: Point, t: number): Point => {
+    const lift = 4 * bend * t * (1 - t)
+    return [from[0] + (to[0] - from[0]) * t - down[0] * lift, from[1] + (to[1] - from[1]) * t - down[1] * lift]
+  }
+  const upper: Point[] = []
+  const lower: Point[] = []
+  for (let i = 0; i <= steps; i++) {
+    upper.push(edge(c0, c1, i / steps))
+    lower.push(edge(c3, c2, i / steps))
+  }
+  return [...upper, ...lower.reverse()]
+}
+
+function bendGrip({ corners, bend }: Draft): Point {
+  const down = downOf(corners)
+  return [(corners[0][0] + corners[1][0]) / 2 - down[0] * bend, (corners[0][1] + corners[1][1]) / 2 - down[1] * bend]
+}
+
+function middleOf(corners: Point[]): Point {
+  return [corners.reduce((sum, c) => sum + c[0], 0) / 4, corners.reduce((sum, c) => sum + c[1], 0) / 4]
+}
+
+function moved(draft: Draft, grip: Grip, start: Point, now: Point): Draft {
+  const dx = now[0] - start[0]
+  const dy = now[1] - start[1]
+  if (grip === 'move') return { ...draft, corners: draft.corners.map(([x, y]) => [x + dx, y + dy] as Point) }
+  if (grip === 'bend') {
+    const down = downOf(draft.corners)
+    const [c0, c1] = draft.corners
+    const middle: Point = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2]
+    return { ...draft, bend: -((now[0] - middle[0]) * down[0] + (now[1] - middle[1]) * down[1]) }
+  }
+  return { ...draft, corners: draft.corners.map((corner, i) => (i === grip ? now : corner)) }
+}
+
+/** The handles of the active line: four corners, the bend, and the middle to move it all. */
+function Handles({
+  draft,
+  scale,
+  onGrab,
+}: {
+  draft: Draft
+  scale: number
+  onGrab: (grip: Grip, event: React.PointerEvent) => void
+}) {
+  const radius = HANDLE / scale
+  const stroke = 1.5 / scale
+  const bend = bendGrip(draft)
+  const middle = middleOf(draft.corners)
+  const [c0, c1] = draft.corners
+  const top: Point = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2]
+  const grab = (grip: Grip) => (event: React.PointerEvent) => onGrab(grip, event)
+  return (
+    <g>
+      <line x1={top[0]} y1={top[1]} x2={bend[0]} y2={bend[1]} stroke="white" strokeWidth={stroke} strokeDasharray={`${3 / scale}`} />
+      {draft.corners.map(([x, y], i) => (
+        <rect
+          key={i}
+          x={x - radius}
+          y={y - radius}
+          width={radius * 2}
+          height={radius * 2}
+          rx={radius * 0.3}
+          fill="white"
+          stroke="hsl(var(--chosen))"
+          strokeWidth={stroke * 1.5}
+          className="cursor-move"
+          onPointerDown={grab(i as Grip)}
+        >
+          <title>Drag the corner</title>
+        </rect>
+      ))}
+      <circle
+        cx={bend[0]}
+        cy={bend[1]}
+        r={radius}
+        fill="hsl(var(--chosen))"
+        stroke="white"
+        strokeWidth={stroke * 1.5}
+        className="cursor-ns-resize"
+        onPointerDown={grab('bend')}
+      >
+        <title>Drag to bend the line</title>
+      </circle>
+      <circle
+        cx={middle[0]}
+        cy={middle[1]}
+        r={radius * 1.1}
+        fill="rgba(0,0,0,0.45)"
+        stroke="white"
+        strokeWidth={stroke * 1.5}
+        className="cursor-grab"
+        onPointerDown={grab('move')}
+      >
+        <title>Drag to move the place of the text</title>
+      </circle>
+    </g>
+  )
+}
+
+function StrokeLine({ stroke, opacity = 0.45 }: { stroke: Stroke; opacity?: number }) {
+  const [first] = stroke.points
+  if (stroke.points.length === 1)
+    return <circle cx={first[0]} cy={first[1]} r={stroke.radius} fill="hsl(var(--destructive))" opacity={opacity} />
+  return (
+    <polyline
+      points={points(stroke.points)}
+      fill="none"
+      stroke="hsl(var(--destructive))"
+      strokeWidth={stroke.radius * 2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      opacity={opacity}
+    />
+  )
+}
+
 /** The image to click on, with what was found and what is selected drawn over it. */
 export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const session = useStore((state) => state.session)
   const items = useStore((state) => state.items)
+  const active = useStore((state) => state.active)
+  const mode = useStore((state) => state.mode)
+  const brush = useStore((state) => state.brush)
   const showFound = useStore((state) => state.showFound)
   const view = useStore((state) => state.view)
   const setView = useStore((state) => state.setView)
@@ -55,11 +201,18 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const picking = useStore((state) => state.picking)
   const blending = useStore((state) => state.blending)
   const pick = useStore((state) => state.pick)
+  const setActive = useStore((state) => state.setActive)
+  const setShape = useStore((state) => state.setShape)
+  const addStroke = useStore((state) => state.addStroke)
+  const setStatus = useStore((state) => state.setStatus)
 
   const box = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState({ width: 0, height: 0 })
   const [zoom, setZoom] = useState<View | null>(null) // null: fit to the window
-  const drag = useRef<{ x: number; y: number; view: View; moved: boolean } | null>(null)
+  const gesture = useRef<Gesture | null>(null)
+  const [draft, setDraft] = useState<{ key: string; draft: Draft } | null>(null)
+  const [painting, setPainting] = useState<Stroke | null>(null)
+  const [pointer, setPointer] = useState<Point | null>(null)
   const [hover, setHover] = useState<number | null>(null)
 
   useLayoutEffect(() => {
@@ -88,36 +241,101 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
     setZoom({ scale, x: cx - (cx - current.x) * ratio, y: cy - (cy - current.y) * ratio })
   }
 
+  const imagePoint = (event: React.PointerEvent | React.WheelEvent): Point => {
+    const rect = box.current!.getBoundingClientRect()
+    return [(event.clientX - rect.left - current.x) / current.scale, (event.clientY - rect.top - current.y) / current.scale]
+  }
+
   const onWheel = (event: React.WheelEvent) => {
     if (!session) return
     const rect = box.current!.getBoundingClientRect()
     zoomAt(Math.exp(-event.deltaY * 0.0015), event.clientX - rect.left, event.clientY - rect.top)
   }
 
+  const activeItem: Item | undefined = items.find((item) => item.key === active)
+
+  const grabHandle = (grip: Grip, event: React.PointerEvent) => {
+    if (!activeItem || event.button !== 0) return
+    event.stopPropagation()
+    box.current?.setPointerCapture(event.pointerId)
+    const start: Draft = { corners: activeItem.shape.corners, bend: activeItem.shape.bend }
+    gesture.current = { kind: 'handle', key: activeItem.key, grip, start: imagePoint(event), draft: start }
+    setDraft({ key: activeItem.key, draft: start })
+  }
+
   const onPointerDown = (event: React.PointerEvent) => {
-    if (!session || (event.button !== 0 && event.button !== 1)) return
-    ;(event.target as Element).setPointerCapture?.(event.pointerId)
-    drag.current = { x: event.clientX, y: event.clientY, view: current, moved: event.button === 1 }
+    if (!session) return
+    box.current?.setPointerCapture(event.pointerId)
+    if (mode === 'brush' && event.button === 0) {
+      if (!activeItem) {
+        setStatus('Pick a line first: the brush adds to what is erased with it.', 'warning')
+        return
+      }
+      const first = imagePoint(event)
+      gesture.current = { kind: 'brush', key: activeItem.key, points: [first] }
+      setPainting({ points: [first], radius: brush / current.scale })
+      return
+    }
+    if (event.button !== 0 && event.button !== 1) return
+    gesture.current = { kind: 'pan', x: event.clientX, y: event.clientY, view: current, moved: event.button === 1, button: event.button }
   }
 
   const onPointerMove = (event: React.PointerEvent) => {
-    const start = drag.current
-    if (!start) return
-    const dx = event.clientX - start.x
-    const dy = event.clientY - start.y
-    if (!start.moved && Math.hypot(dx, dy) < DRAG) return
-    start.moved = true
-    setZoom({ ...start.view, x: start.view.x + dx, y: start.view.y + dy })
+    if (session) setPointer(imagePoint(event))
+    const now = gesture.current
+    if (!now) return
+    if (now.kind === 'handle') {
+      setDraft({ key: now.key, draft: moved(now.draft, now.grip, now.start, imagePoint(event)) })
+      return
+    }
+    if (now.kind === 'brush') {
+      const point = imagePoint(event)
+      const last = now.points[now.points.length - 1]
+      if (Math.hypot(point[0] - last[0], point[1] - last[1]) * current.scale < 2) return
+      now.points.push(point)
+      setPainting({ points: [...now.points], radius: brush / current.scale })
+      return
+    }
+    const dx = event.clientX - now.x
+    const dy = event.clientY - now.y
+    if (!now.moved && Math.hypot(dx, dy) < DRAG) return
+    now.moved = true
+    setZoom({ ...now.view, x: now.view.x + dx, y: now.view.y + dy })
   }
 
   const onPointerUp = (event: React.PointerEvent) => {
-    const start = drag.current
-    drag.current = null
-    if (!start || start.moved || !session || event.button !== 0) return
-    const rect = box.current!.getBoundingClientRect()
-    const x = (event.clientX - rect.left - current.x) / current.scale
-    const y = (event.clientY - rect.top - current.y) / current.scale
+    const done = gesture.current
+    gesture.current = null
+    if (!done || !session) return
+    if (done.kind === 'handle') {
+      const final = moved(done.draft, done.grip, done.start, imagePoint(event))
+      const unchanged = final.bend === done.draft.bend && final.corners.every((c, i) => c === done.draft.corners[i])
+      if (unchanged) {
+        setDraft(null)
+        return
+      }
+      void setShape(done.key, final.corners, final.bend).finally(() => setDraft(null))
+      return
+    }
+    if (done.kind === 'brush') {
+      const stroke: Stroke = {
+        points: done.points.map(([x, y]) => [Math.round(x), Math.round(y)] as Point),
+        radius: Math.round((brush / current.scale) * 10) / 10,
+      }
+      void addStroke(done.key, stroke).finally(() => setPainting(null))
+      return
+    }
+    if (done.moved || done.button !== 0) return
+    const [x, y] = imagePoint(event)
     if (x < 0 || y < 0 || x >= session.width || y >= session.height) return
+    // A click inside a selected line makes it the active one; elsewhere it picks text.
+    if (mode !== 'extend') {
+      const hit = items.find((item) => inside([x, y], item.shape.outline))
+      if (hit) {
+        setActive(hit.key)
+        return
+      }
+    }
     void pick(Math.round(x), Math.round(y))
   }
 
@@ -147,16 +365,21 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
     : api.imageUrl(session.session, 'image', session.version)
   const stroke = 2 / current.scale
   const label = 14 / current.scale
+  const brushing = mode === 'brush'
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
       <div
         ref={box}
-        className={cn('relative min-h-0 flex-1 overflow-hidden', picking ? 'cursor-progress' : 'cursor-crosshair')}
+        className={cn(
+          'relative min-h-0 flex-1 touch-none overflow-hidden',
+          picking ? 'cursor-progress' : brushing ? 'cursor-none' : 'cursor-crosshair',
+        )}
         onWheel={onWheel}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerLeave={() => setPointer(null)}
         onAuxClick={(event) => event.preventDefault()}
       >
         <div
@@ -198,38 +421,55 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
                 ),
               )}
             {items.map((item, index) => {
-              const [lx, ly] = item.shape.quad[0]
+              const isActive = item.key === active
+              const outline = draft && draft.key === item.key ? outlineOf(draft.draft) : item.shape.outline
+              const [lx, ly] = item.shape.corners[0] ?? item.shape.quad[0]
               return (
-                <g key={item.key} opacity={showResult ? 0.35 : 1}>
+                <g key={item.key} opacity={showResult && !isActive ? 0.35 : 1}>
+                  {(isActive || !showResult) &&
+                    (item.recipe.paint ?? []).map((line, i) => <StrokeLine key={i} stroke={line} opacity={0.3} />)}
                   <polygon
-                    points={points(item.shape.outline)}
-                    fill="transparent"
-                    stroke="hsl(var(--chosen))"
-                    strokeWidth={stroke}
+                    points={points(outline)}
+                    fill={isActive ? 'hsl(var(--chosen) / 0.08)' : 'transparent'}
+                    stroke={item.erase ? 'hsl(var(--destructive))' : 'hsl(var(--chosen))'}
+                    strokeWidth={stroke * (isActive ? 1.4 : 1)}
                   />
                   <polygon
                     className="tf-march"
-                    points={points(item.shape.outline)}
+                    points={points(outline)}
                     fill="transparent"
                     stroke="rgba(0,0,0,0.6)"
                     strokeWidth={stroke}
                     strokeDasharray={`${8 / current.scale} ${16 / current.scale}`}
                   />
-                  <g transform={`translate(${lx} ${ly - label * 0.4})`}>
-                    <circle r={label * 0.75} fill="hsl(var(--chosen))" />
-                    <text
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fontSize={label}
-                      fontWeight={700}
-                      fill="#06281a"
-                    >
+                  <g transform={`translate(${lx} ${ly - label * 0.6})`}>
+                    <circle r={label * 0.75} fill={item.erase ? 'hsl(var(--destructive))' : 'hsl(var(--chosen))'} />
+                    <text textAnchor="middle" dominantBaseline="central" fontSize={label} fontWeight={700} fill="#06281a">
                       {index + 1}
                     </text>
                   </g>
                 </g>
               )
             })}
+            {painting && <StrokeLine stroke={painting} opacity={0.55} />}
+            {activeItem && !brushing && (
+              <Handles
+                draft={draft && draft.key === activeItem.key ? draft.draft : { corners: activeItem.shape.corners, bend: activeItem.shape.bend }}
+                scale={current.scale}
+                onGrab={grabHandle}
+              />
+            )}
+            {brushing && pointer && (
+              <circle
+                cx={pointer[0]}
+                cy={pointer[1]}
+                r={brush / current.scale}
+                fill="hsl(var(--destructive) / 0.15)"
+                stroke="hsl(var(--destructive))"
+                strokeWidth={1.5 / current.scale}
+                pointerEvents="none"
+              />
+            )}
           </svg>
         </div>
         {(loading || blending) && (

@@ -1,8 +1,8 @@
-import { LoaderCircle, RotateCcw, Sparkles, X } from 'lucide-react'
+import { Brush, Combine, Eraser, LoaderCircle, RotateCcw, Sparkles, Split, X } from 'lucide-react'
 
 import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
+import { Field, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
 import { fontFamilyOf } from '@/fonts'
 import { cn } from '@/lib/utils'
 
@@ -11,9 +11,16 @@ const percent = (value: number) => `${Math.round(value * 100)}%`
 
 function Lines() {
   const items = useStore((state) => state.items)
+  const active = useStore((state) => state.active)
+  const setActive = useStore((state) => state.setActive)
   const setText = useStore((state) => state.setText)
+  const setErase = useStore((state) => state.setErase)
   const removeItem = useStore((state) => state.removeItem)
   const clearItems = useStore((state) => state.clearItems)
+  const resetShape = useStore((state) => state.resetShape)
+  const clearStrokes = useStore((state) => state.clearStrokes)
+  const joinItems = useStore((state) => state.joinItems)
+  const splitItem = useStore((state) => state.splitItem)
   const look = useStore((state) => state.look)
 
   return (
@@ -21,9 +28,18 @@ function Lines() {
       title="Text"
       aside={
         items.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={clearItems} className="h-6 px-2 text-muted-foreground">
-            Clear
-          </Button>
+          <div className="flex items-center gap-1">
+            {items.length > 1 && (
+              <Tooltip content="Take all the selected lines as one block, as in a speech bubble or a sign: one text with line breaks">
+                <Button variant="ghost" size="sm" onClick={() => void joinItems()} className="h-6 px-2 text-muted-foreground">
+                  <Combine className="size-3.5" /> Join
+                </Button>
+              </Tooltip>
+            )}
+            <Button variant="ghost" size="sm" onClick={clearItems} className="h-6 px-2 text-muted-foreground">
+              Clear
+            </Button>
+          </div>
         )
       }
     >
@@ -33,35 +49,88 @@ function Lines() {
         </p>
       ) : (
         <ol className="space-y-2">
-          {items.map((item, index) => (
-            <li key={item.key} className="flex items-center gap-2">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-chosen text-xs font-bold text-[#06281a]">
-                {index + 1}
-              </span>
-              <Input
-                autoFocus={index === items.length - 1 && !item.text}
-                value={item.text}
-                onChange={(event) => setText(item.key, event.target.value)}
-                placeholder="New text"
-                style={{ fontFamily: fontFamilyOf(look.font) }}
-                className="text-[15px]"
-              />
-              <Tooltip content={`Old letters: ${item.shape.color}, ${item.shape.width} × ${item.shape.height} px`}>
-                <span
-                  className="size-5 shrink-0 rounded border"
-                  style={{ background: look.ownColor ? item.shape.color : look.color }}
-                />
-              </Tooltip>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => removeItem(item.key)}
-                aria-label={`Remove line ${index + 1}`}
+          {items.map((item, index) => {
+            const isActive = item.key === active
+            const lines = Math.min(6, Math.max(1, item.text.split('\n').length))
+            return (
+              <li
+                key={item.key}
+                onPointerDown={() => setActive(item.key)}
+                className={cn(
+                  'rounded-md border border-transparent p-1.5 transition-colors',
+                  isActive && 'border-chosen/50 bg-chosen/5',
+                )}
               >
-                <X />
-              </Button>
-            </li>
-          ))}
+                <div className="flex items-start gap-2">
+                  <span
+                    className={cn(
+                      'mt-1 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-[#06281a]',
+                      item.erase ? 'bg-destructive' : 'bg-chosen',
+                    )}
+                  >
+                    {index + 1}
+                  </span>
+                  <Textarea
+                    autoFocus={index === items.length - 1 && !item.text && !item.erase}
+                    value={item.text}
+                    rows={lines}
+                    disabled={item.erase}
+                    onChange={(event) => setText(item.key, event.target.value)}
+                    placeholder={item.erase ? 'Erased: nothing is written here' : item.recipe.join ? 'One line per line of the block' : 'New text'}
+                    style={{ fontFamily: fontFamilyOf(look.font) }}
+                    className="min-h-8 resize-none py-1 text-[15px] leading-snug"
+                  />
+                  <Tooltip content={`Old letters: ${item.shape.color}, ${item.shape.width} × ${item.shape.height} px`}>
+                    <span
+                      className="mt-1.5 size-5 shrink-0 rounded border"
+                      style={{ background: look.ownColor ? item.shape.color : look.color }}
+                    />
+                  </Tooltip>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => removeItem(item.key)}
+                    aria-label={`Remove line ${index + 1}`}
+                  >
+                    <X />
+                  </Button>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1 pl-8">
+                  <Tooltip content="Erase the old letters and write nothing in their place">
+                    <Button
+                      variant={item.erase ? 'destructive' : 'ghost'}
+                      size="sm"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => setErase(item.key, !item.erase)}
+                    >
+                      <Eraser className="size-3" /> Erase only
+                    </Button>
+                  </Tooltip>
+                  {item.recipe.shape && (
+                    <Tooltip content="Put the place for the new text back where the letters gave it">
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void resetShape(item.key)}>
+                        <RotateCcw className="size-3" /> Shape
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {item.recipe.paint && (
+                    <Tooltip content="Remove the brush strokes of this line">
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void clearStrokes(item.key)}>
+                        <Brush className="size-3" /> Strokes {item.recipe.paint.length}
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {item.recipe.join && (
+                    <Tooltip content="Take the block apart into its lines again">
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void splitItem(item.key)}>
+                        <Split className="size-3" /> Split {item.recipe.join.length}
+                      </Button>
+                    </Tooltip>
+                  )}
+                </div>
+              </li>
+            )
+          })}
         </ol>
       )}
     </Section>
@@ -320,7 +389,7 @@ export function SidePanel() {
   const items = useStore((state) => state.items)
   const blending = useStore((state) => state.blending)
   const blend = useStore((state) => state.blend)
-  const ready = !!session && items.some((item) => item.text.trim())
+  const ready = !!session && items.some((item) => item.text.trim() || item.erase)
 
   return (
     <aside className="flex w-[340px] shrink-0 flex-col border-l bg-card">

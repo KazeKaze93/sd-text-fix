@@ -74,7 +74,9 @@ export default function App() {
   }, [theme])
 
   // The preview follows every change of the texts and the look, a moment after the last one.
-  const textKey = items.map((item) => `${item.key}:${item.text}`).join('\n')
+  const textKey = items
+    .map((item) => `${item.key}:${item.erase ? 1 : 0}:${JSON.stringify(item.recipe)}:${item.text}`)
+    .join('\n')
   const lookKey = JSON.stringify(look)
   useEffect(() => {
     const timer = window.setTimeout(() => void useStore.getState().preview(), 160)
@@ -128,7 +130,8 @@ export default function App() {
       const target = event.target as HTMLElement | null
       const typing = !!target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
       if (event.key === 'Escape' && !typing && !document.querySelector('[data-radix-popper-content-wrapper]')) {
-        tellHost({ type: 'TF_CLOSE' })
+        if (state.mode === 'brush') state.setMode('new')
+        else tellHost({ type: 'TF_CLOSE' })
       } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault()
         void state.blend()

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 import { api, type ItemBody } from './api'
 import { tellHost, type NodeState } from './bridge'
-import type { Item, Look, Mode, Model, Options, Recipe, SessionInfo, Shape, Status } from './types'
+import type { Item, Look, Mode, Model, Options, Point, Recipe, SessionInfo, Shape, Status, Stroke } from './types'
 
 const FALLBACK_LOOK: Look = {
   font: 'Arial Bold',
@@ -29,7 +29,13 @@ let nextKey = 1
 let previewTicket = 0
 
 function bodyOf(items: Item[]): ItemBody[] {
-  return items.map((item) => ({ recipe: item.recipe, text: item.text }))
+  return items.map((item) => ({ recipe: item.recipe, text: item.text, erase: item.erase || undefined }))
+}
+
+/** A recipe without the parts that belong to it as one whole line: what goes into a block. */
+function bare(recipe: Recipe): Recipe {
+  const { shape: _shape, paint: _paint, ...rest } = recipe
+  return rest
 }
 
 function sameShape(a: Shape, b: Shape) {
@@ -57,6 +63,10 @@ interface State {
   blending: boolean
   blended: boolean
   status: Status
+  /** The line the handles and the brush work on. */
+  active: string | null
+  /** The brush's radius, in screen pixels. */
+  brush: number
 
   init: (options: Options) => void
   setTheme: (theme: 'dark' | 'light') => void
@@ -84,6 +94,15 @@ interface State {
   save: () => Promise<void>
   toGallery: () => void
   setStatus: (text: string, tone?: Status['tone']) => void
+  setActive: (key: string | null) => void
+  setBrush: (radius: number) => void
+  setErase: (key: string, erase: boolean) => void
+  setShape: (key: string, corners: Point[], bend: number) => Promise<void>
+  resetShape: (key: string) => Promise<void>
+  addStroke: (key: string, stroke: Stroke) => Promise<void>
+  clearStrokes: (key: string) => Promise<void>
+  joinItems: () => Promise<void>
+  splitItem: (key: string) => Promise<void>
 }
 
 export const useStore = create<State>((set, get) => {
@@ -94,6 +113,7 @@ export const useStore = create<State>((set, get) => {
     set((state) => ({
       session,
       items: [],
+      active: null,
       view: 'result',
       resultVersion: null,
       blended: false,
@@ -106,6 +126,29 @@ export const useStore = create<State>((set, get) => {
         tone: 'info',
       },
     }))
+  }
+
+  /** Work out a changed recipe of one line on the server, and keep it when it means something. */
+  const remake = async (key: string, recipe: Recipe, note?: string) => {
+    const { session } = get()
+    if (!session) return false
+    try {
+      const { selections } = await api.resolve(session.session, [{ recipe, text: '' }])
+      const shape = selections[0]
+      if (!shape) {
+        set({ status: { text: 'That leaves nothing of the line: the change is not kept.', tone: 'warning' } })
+        return false
+      }
+      set((state) => ({
+        items: state.items.map((item) => (item.key === key ? { ...item, recipe, shape } : item)),
+        ...(note ? { status: { text: note, tone: 'info' as const } } : {}),
+      }))
+      tellNode()
+      return true
+    } catch (error) {
+      fail(error)
+      return false
+    }
   }
 
   /** ComfyUI keeps the selections and the look in the node: tell it after every change. */
@@ -135,6 +178,8 @@ export const useStore = create<State>((set, get) => {
     blending: false,
     blended: false,
     status: { text: 'Drop an image here, paste one, or open a file.', tone: 'info' },
+    active: null,
+    brush: 12,
 
     init: (options) =>
       set({
@@ -184,9 +229,10 @@ export const useStore = create<State>((set, get) => {
           const items: Item[] = []
           saved.forEach((item, index) => {
             const shape = selections[index]
-            if (shape) items.push({ key: `i${nextKey++}`, recipe: item.recipe, shape, text: item.text || '' })
+            if (shape)
+              items.push({ key: `i${nextKey++}`, recipe: item.recipe, shape, text: item.text || '', erase: !!item.erase })
           })
-          set({ items })
+          set({ items, active: items.length ? items[items.length - 1].key : null })
         }
       } catch (error) {
         fail(error)
@@ -196,9 +242,9 @@ export const useStore = create<State>((set, get) => {
     },
 
     pick: async (x, y) => {
-      const { session, mode, items, reach, picking } = get()
+      const { session, mode, items, reach, picking, active } = get()
       if (!session || picking) return
-      const last = items[items.length - 1]
+      const last = items.find((item) => item.key === active) ?? items[items.length - 1]
       const extend: Recipe | undefined = mode === 'extend' && last ? last.recipe : undefined
       set({ picking: true })
       try {
@@ -211,18 +257,19 @@ export const useStore = create<State>((set, get) => {
         const recipe = answer.recipe
         set((state) => {
           let next: Item[]
+          let active: string
           if (extend && last) {
             next = state.items.map((item) => (item.key === last.key ? { ...item, recipe, shape } : item))
+            active = last.key
           } else {
             const existing = state.items.find((item) => sameShape(item.shape, shape))
-            if (mode === 'add') {
-              next = existing ? state.items : [...state.items, { key: `i${nextKey++}`, recipe, shape, text: '' }]
-            } else {
-              next = [existing ?? { key: `i${nextKey++}`, recipe, shape, text: '' }]
-            }
+            const fresh = existing ?? { key: `i${nextKey++}`, recipe, shape, text: '' }
+            next = mode === 'add' ? (existing ? state.items : [...state.items, fresh]) : [fresh]
+            active = fresh.key
           }
           return {
             items: next,
+            active,
             status: {
               text:
                 next.length > 1
@@ -246,12 +293,15 @@ export const useStore = create<State>((set, get) => {
     },
 
     removeItem: (key) => {
-      set((state) => ({ items: state.items.filter((item) => item.key !== key) }))
+      set((state) => ({
+        items: state.items.filter((item) => item.key !== key),
+        active: state.active === key ? null : state.active,
+      }))
       tellNode()
     },
 
     clearItems: () => {
-      set({ items: [], status: { text: HINT, tone: 'info' } })
+      set({ items: [], active: null, status: { text: HINT, tone: 'info' } })
       tellNode()
     },
 
@@ -264,6 +314,7 @@ export const useStore = create<State>((set, get) => {
         set((state) => ({
           session: state.session ? { ...state.session, found } : state.session,
           items: [],
+          active: null,
           status: { text: found.length ? `Found ${found.length}. ${HINT}` : 'No text found by itself.', tone: 'info' },
         }))
         tellNode()
@@ -304,8 +355,8 @@ export const useStore = create<State>((set, get) => {
     blend: async () => {
       const { session, items, look, model, prompt, negative, blending } = get()
       if (!session || blending) return
-      if (!items.some((item) => item.text.trim())) {
-        set({ status: { text: 'Type the new text first.', tone: 'warning' } })
+      if (!items.some((item) => item.text.trim() || item.erase)) {
+        set({ status: { text: 'Type the new text first, or mark a line as erase only.', tone: 'warning' } })
         return
       }
       previewTicket++ // a preview still on its way must not cover the blended result
@@ -366,5 +417,91 @@ export const useStore = create<State>((set, get) => {
     },
 
     setStatus: (text, tone = 'info') => set({ status: { text, tone } }),
+
+    setActive: (active) => set({ active }),
+    setBrush: (brush) => set({ brush }),
+
+    setErase: (key, erase) => {
+      set((state) => ({ items: state.items.map((item) => (item.key === key ? { ...item, erase } : item)) }))
+      tellNode()
+    },
+
+    setShape: async (key, corners, bend) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item) return
+      await remake(key, { ...item.recipe, shape: { corners, bend: Math.round(bend * 10) / 10 } })
+    },
+
+    resetShape: async (key) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || !item.recipe.shape) return
+      const { shape: _shape, ...recipe } = item.recipe
+      await remake(key, recipe, 'The place for the new text is the one the letters gave again.')
+    },
+
+    addStroke: async (key, stroke) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || !stroke.points.length) return
+      await remake(key, { ...item.recipe, paint: [...(item.recipe.paint ?? []), stroke] })
+    },
+
+    clearStrokes: async (key) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || !item.recipe.paint) return
+      const { paint: _paint, ...recipe } = item.recipe
+      await remake(key, recipe, 'The brush strokes of the line are gone.')
+    },
+
+    joinItems: async () => {
+      const { items, session } = get()
+      if (!session || items.length < 2) return
+      const parts = items.flatMap((item) => (item.recipe.join ? item.recipe.join : [bare(item.recipe)]))
+      const recipe: Recipe = { join: parts }
+      try {
+        const { selections } = await api.resolve(session.session, [{ recipe, text: '' }])
+        const shape = selections[0]
+        if (!shape) throw new Error('The lines could not be joined.')
+        const key = `i${nextKey++}`
+        const text = items
+          .map((item) => item.text)
+          .filter((line) => line.trim())
+          .join('\n')
+        set({
+          items: [{ key, recipe, shape, text }],
+          active: key,
+          status: { text: `${parts.length} lines joined into one block. Type its text: a line break starts a new line.`, tone: 'info' },
+        })
+        tellNode()
+      } catch (error) {
+        fail(error)
+      }
+    },
+
+    splitItem: async (key) => {
+      const { items, session } = get()
+      const block = items.find((item) => item.key === key)
+      if (!session || !block?.recipe.join) return
+      try {
+        const parts = block.recipe.join
+        const { selections } = await api.resolve(
+          session.session,
+          parts.map((recipe) => ({ recipe, text: '' })),
+        )
+        const lines = block.text.split('\n')
+        const made: Item[] = []
+        parts.forEach((recipe, index) => {
+          const shape = selections[index]
+          if (shape) made.push({ key: `i${nextKey++}`, recipe, shape, text: lines[index] ?? '' })
+        })
+        set((state) => ({
+          items: state.items.flatMap((item) => (item.key === key ? made : [item])),
+          active: made.length ? made[0].key : null,
+          status: { text: `The block is ${made.length} lines again.`, tone: 'info' },
+        }))
+        tellNode()
+      } catch (error) {
+        fail(error)
+      }
+    },
   }
 })

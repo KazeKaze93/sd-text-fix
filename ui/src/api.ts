@@ -27,6 +27,7 @@ function post<T>(path: string, body: unknown): Promise<T> {
 export interface ItemBody {
   recipe: Recipe
   text: string
+  erase?: boolean
 }
 
 export const api = {

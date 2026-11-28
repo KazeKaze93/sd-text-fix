@@ -1,4 +1,4 @@
-import { Eye, EyeOff, FolderOpen, Images, MousePointerClick, Plus, Save, ScanSearch, Spline, Undo2, Wand2, X } from 'lucide-react'
+import { Brush, Eye, EyeOff, FolderOpen, Images, MousePointerClick, Plus, Save, ScanSearch, Spline, Undo2, Wand2, X } from 'lucide-react'
 
 import { inFrame, tellHost } from '@/bridge'
 import { useStore } from '@/store'
@@ -16,6 +16,8 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
   const setShowFound = useStore((state) => state.setShowFound)
   const reach = useStore((state) => state.reach)
   const setReach = useStore((state) => state.setReach)
+  const brush = useStore((state) => state.brush)
+  const setBrush = useStore((state) => state.setBrush)
   const findAgain = useStore((state) => state.findAgain)
   const resultVersion = useStore((state) => state.resultVersion)
   const undo = useStore((state) => state.undo)
@@ -43,7 +45,12 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
             {
               value: 'extend',
               label: <><Spline /> Extend</>,
-              hint: 'A click joins a missed letter or a second word to the last line',
+              hint: 'A click joins a missed letter or a second word to the active line',
+            },
+            {
+              value: 'brush',
+              label: <><Brush /> Brush</>,
+              hint: 'Paint over what has to go together with the letters of the active line',
             },
           ]}
         />
@@ -57,12 +64,21 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
             {showFound ? <Eye /> : <EyeOff />}
           </Button>
         </Tooltip>
-        <Tooltip content="How far from a click the letters are looked for">
-          <div className="flex w-32 items-center gap-2 text-xs text-muted-foreground">
-            <span>Reach</span>
-            <Slider value={[reach]} min={0.1} max={1} step={0.05} onValueChange={(values) => setReach(values[0])} />
-          </div>
-        </Tooltip>
+        {mode === 'brush' ? (
+          <Tooltip content="The size of the brush, on the screen">
+            <div className="flex w-36 items-center gap-2 text-xs text-muted-foreground">
+              <span>Size</span>
+              <Slider value={[brush]} min={2} max={60} step={1} onValueChange={(values) => setBrush(values[0])} />
+            </div>
+          </Tooltip>
+        ) : (
+          <Tooltip content="How far from a click the letters are looked for">
+            <div className="flex w-32 items-center gap-2 text-xs text-muted-foreground">
+              <span>Reach</span>
+              <Slider value={[reach]} min={0.1} max={1} step={0.05} onValueChange={(values) => setReach(values[0])} />
+            </div>
+          </Tooltip>
+        )}
       </div>
 
       <div className="ml-auto flex items-center gap-1.5">

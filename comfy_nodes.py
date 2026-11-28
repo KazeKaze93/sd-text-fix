@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from .text_fix import Look, blend_mask, find_all, list_fonts, locate, parse_color, preview, replace, web
+from .text_fix import Look, blend_mask, erase, find_all, list_fonts, locate, parse_color, preview, replace, web
 
 AUTO = "auto"
 
@@ -90,24 +90,27 @@ class TextFix(object):
             if items:
                 session = web.Session(Image.fromarray(rgb))
                 found = session.find()
-                jobs = [(session.resolve(item["recipe"]), item["text"]) for item in items]
-                jobs = [(selection, line) for selection, line in jobs if selection is not None]
+                jobs = [(session.resolve(item["recipe"]), item["text"], item["erase"]) for item in items]
+                jobs = [job for job in jobs if job[0] is not None]
                 if len(jobs) < len(items):
                     print("[Text Fix] %d of the lines picked in the editor are not on this image"
                           % (len(items) - len(jobs)))
             elif point_x > 0 or point_y > 0:
                 one = locate(rgb, int(point_x * (width - 1)), int(point_y * (height - 1)), reach=search_area)
                 found = [one] if one is not None else []
-                jobs = [(found[0], " ".join(text.split()))] if found else []
+                jobs = [(found[0], " ".join(text.split()), False)] if found else []
             else:
                 found = find_all(rgb)
-                jobs = list(zip(found, lines))
+                jobs = [(selection, line, False) for selection, line in zip(found, lines)]
             if not found and not items:
                 print("[Text Fix] no text found in the image")
-            view = preview(rgb, [selection for selection, _ in jobs] if items else found, found if items else ())
+            view = preview(rgb, [job[0] for job in jobs] if items else found, found if items else ())
             mask = np.zeros((height, width), bool)
-            for selection, line in jobs:
-                if line.strip():
+            for selection, line, erase_only in jobs:
+                if erase_only:
+                    rgb = erase(rgb, selection)
+                    mask |= blend_mask(rgb.shape, selection)
+                elif line.strip():
                     rgb = replace(rgb, selection, line, look)
                     mask |= blend_mask(rgb.shape, selection)
             frames.append(torch.from_numpy(rgb.astype(np.float32) / 255.0))

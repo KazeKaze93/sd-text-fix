@@ -2,7 +2,7 @@ import type { Look, Recipe } from './types'
 
 /** What a ComfyUI node keeps: the selected lines with their texts, and the look. */
 export interface NodeState {
-  items: { recipe: Recipe; text: string }[]
+  items: { recipe: Recipe; text: string; erase?: boolean }[]
   look: Partial<Look>
 }
 

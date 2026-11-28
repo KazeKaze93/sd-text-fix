@@ -35,12 +35,26 @@ export interface Recipe {
   at?: Point
   reach?: number
   extend?: Point[]
+  /** Several lines taken as one block. */
+  join?: Recipe[]
+  /** The place for the new text, set by hand with the handles. */
+  shape?: { corners: Point[]; bend: number }
+  /** Brush strokes: more to erase with the letters. */
+  paint?: Stroke[]
+}
+
+export interface Stroke {
+  points: Point[]
+  radius: number
 }
 
 /** A selection as the page draws it. */
 export interface Shape {
   outline: Point[]
   quad: Point[]
+  /** Where the handles stand: the corners as the text reads, and how far the middle is lifted. */
+  corners: Point[]
+  bend: number
   color: string
   width: number
   height: number
@@ -52,6 +66,8 @@ export interface Item {
   recipe: Recipe
   shape: Shape
   text: string
+  /** The old letters go and nothing is written in their place. */
+  erase?: boolean
 }
 
 export interface SessionInfo {
@@ -82,7 +98,7 @@ export interface Options {
   defaults: { look: Look; model: Model }
 }
 
-export type Mode = 'new' | 'add' | 'extend'
+export type Mode = 'new' | 'add' | 'extend' | 'brush'
 
 export interface Status {
   text: string
