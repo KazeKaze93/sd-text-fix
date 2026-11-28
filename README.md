@@ -130,6 +130,8 @@ The handles change only where the new text is written: the old letters are erase
 
 The lines of a speech bubble or a sign belong together. Select them with `Add a line`, then press `Join` in the `Text` header: they become one block, with one text field. A line break in it starts a new line of the new text; the lines share the block's height and each is centered. `Split` takes the block apart again.
 
+![Three lines joined into one block, with the handles of the selection](docs/images/block.jpg)
+
 ## Erasing
 
 `Erase only` in a line's row erases the old letters and writes nothing in their place.
