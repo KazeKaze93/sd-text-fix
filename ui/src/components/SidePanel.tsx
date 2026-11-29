@@ -567,9 +567,24 @@ function ModelPass() {
         step={0.01}
         format={fixed(2)}
       />
-      <Field label="Prompt" hint="Taken from the image when it carries one. Leave out words that ask for text.">
+      <SliderField
+        label="Variants"
+        hint="Passes with different seeds, to pick the one whose letters came out right. Each takes as long as one pass."
+        value={model.variants}
+        onChange={(variants) => setModel({ variants })}
+        min={1}
+        max={4}
+        step={1}
+      />
+      <Field label="Prompt" hint="Taken from the image when it carries one. An empty prompt works too.">
         <Textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={3} placeholder="Empty works too" />
       </Field>
+      <SwitchField
+        label="Leave out words that ask for text"
+        hint="Tags such as “text on the shirt” or “sign that says …” make the model write letters of its own. They are left out of this pass, and “text, letters, watermark” goes into the negative."
+        checked={model.cleanPrompt}
+        onChange={(cleanPrompt) => setModel({ cleanPrompt })}
+      />
       <Field label="Negative prompt">
         <Textarea value={negative} onChange={(event) => setNegative(event.target.value)} rows={2} />
       </Field>

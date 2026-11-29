@@ -44,7 +44,22 @@ export interface Model {
   sampler: string
   resolution: number
   padding: number
+  /** How many passes, each with a seed of its own, to choose from. */
+  variants: number
+  /** Leave the tags that ask for text out of the prompt, and put "text" in the negative. */
+  cleanPrompt: boolean
 }
+
+/** The variants of the last model pass. */
+export interface Variants {
+  count: number
+  chosen: number
+  seeds: number[]
+  /** The image version they belong to, for their addresses. */
+  version: number
+}
+
+export type View = 'result' | 'image' | 'compare'
 
 export type Point = [number, number]
 

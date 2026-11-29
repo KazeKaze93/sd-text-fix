@@ -55,12 +55,23 @@ export const api = {
     post<{ version: number; empty: boolean; count: number }>('/preview', { session, items, look }),
 
   blend: (session: string, items: ItemBody[], look: Look, model: Model & { prompt: string; negative: string }) =>
-    post<{ version: number; blended: boolean; count?: number; warning?: string }>('/blend', {
+    post<{
+      version: number
+      blended: boolean
+      count?: number
+      warning?: string
+      variants?: number
+      seeds?: number[]
+      removed?: string[]
+    }>('/blend', {
       session,
       items,
       look,
       model,
     }),
+
+  /** One of the variants of the last model pass becomes the result. */
+  choose: (session: string, index: number) => post<{ version: number; index: number }>('/choose', { session, index }),
 
   apply: (session: string) => post<SessionInfo>('/apply', { session }),
 
@@ -70,7 +81,7 @@ export const api = {
 
   saveSettings: (settings: Settings) => post<{ settings: Settings }>('/settings', settings),
 
-  imageUrl: (session: string, which: 'image' | 'result', version: number) =>
+  imageUrl: (session: string, which: 'image' | 'result' | `variant-${number}`, version: number) =>
     `${BASE}/image/${session}/${which}?v=${version}`,
 
   fontUrl: (name: string) => `${BASE}/font?name=${encodeURIComponent(name)}`,

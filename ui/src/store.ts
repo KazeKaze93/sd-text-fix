@@ -2,7 +2,22 @@ import { create } from 'zustand'
 
 import { api, type ItemBody } from './api'
 import { tellHost, type NodeState } from './bridge'
-import type { FontMatch, Item, Look, Mode, Model, Options, Point, Recipe, SessionInfo, Shape, Status, Stroke } from './types'
+import type {
+  FontMatch,
+  Item,
+  Look,
+  Mode,
+  Model,
+  Options,
+  Point,
+  Recipe,
+  SessionInfo,
+  Shape,
+  Status,
+  Stroke,
+  Variants,
+  View,
+} from './types'
 
 const FALLBACK_LOOK: Look = {
   font: 'Arial Bold',
@@ -34,7 +49,16 @@ const FALLBACK_LOOK: Look = {
   relief: 0,
 }
 
-const FALLBACK_MODEL: Model = { strength: 0.3, steps: 24, cfg: 5, sampler: 'Euler a', resolution: 1024, padding: 64 }
+const FALLBACK_MODEL: Model = {
+  strength: 0.3,
+  steps: 24,
+  cfg: 5,
+  sampler: 'Euler a',
+  resolution: 1024,
+  padding: 64,
+  variants: 1,
+  cleanPrompt: true,
+}
 
 const HINT = 'Click the text to replace. Yellow outlines are what the search found.'
 
@@ -69,8 +93,10 @@ interface State {
   model: Model
   prompt: string
   negative: string
-  view: 'result' | 'image'
+  view: View
   resultVersion: number | null
+  /** The variants of the last model pass, to choose from. */
+  variants: Variants | null
   loading: boolean
   picking: boolean
   blending: boolean
@@ -102,7 +128,8 @@ interface State {
   setModel: (patch: Partial<Model>) => void
   setPrompt: (prompt: string) => void
   setNegative: (negative: string) => void
-  setView: (view: 'result' | 'image') => void
+  setView: (view: View) => void
+  choose: (index: number) => Promise<void>
   preview: () => Promise<void>
   blend: () => Promise<void>
   apply: () => Promise<void>
@@ -138,6 +165,7 @@ export const useStore = create<State>((set, get) => {
       matches: null,
       view: 'result',
       resultVersion: null,
+      variants: null,
       blended: false,
       prompt: keepPrompt ? state.prompt : session.prompt,
       negative: keepPrompt ? state.negative : session.negative,
@@ -195,6 +223,7 @@ export const useStore = create<State>((set, get) => {
     negative: '',
     view: 'result',
     resultVersion: null,
+    variants: null,
     loading: false,
     picking: false,
     blending: false,
@@ -370,9 +399,30 @@ export const useStore = create<State>((set, get) => {
       try {
         const answer = await api.preview(session.session, bodyOf(items), look)
         if (ticket !== previewTicket) return // a newer preview is on its way
-        set({ resultVersion: answer.empty ? null : answer.version, blended: false, view: 'result' })
+        set((state) => ({
+          resultVersion: answer.empty ? null : answer.version,
+          blended: false,
+          variants: null,
+          view: state.view === 'compare' && !answer.empty ? 'compare' : 'result',
+        }))
       } catch (error) {
         if (ticket === previewTicket) fail(error)
+      }
+    },
+
+    choose: async (index) => {
+      const { session, variants } = get()
+      if (!session || !variants || index === variants.chosen) return
+      try {
+        const answer = await api.choose(session.session, index)
+        set((state) => ({
+          resultVersion: answer.version,
+          variants: state.variants ? { ...state.variants, chosen: index } : null,
+          view: state.view === 'image' ? 'result' : state.view,
+          status: { text: `Variant ${index + 1} (seed ${variants.seeds[index]}) is the result.`, tone: 'info' },
+        }))
+      } catch (error) {
+        fail(error)
       }
     },
 
@@ -387,14 +437,23 @@ export const useStore = create<State>((set, get) => {
       set({ blending: true, status: { text: 'The model is blending the letters in…', tone: 'info' } })
       try {
         const answer = await api.blend(session.session, bodyOf(items), look, { ...model, prompt, negative })
-        set({
+        const count = answer.variants ?? 0
+        const left = answer.removed?.length ? ` Left out of the prompt: ${answer.removed.join(', ')}.` : ''
+        const done =
+          count > 1
+            ? `${count} variants. Pick the one whose letters came out right, under the image.`
+            : 'Blended in. Save it, send it on, or use it as the image to go on.'
+        set((state) => ({
           resultVersion: answer.version,
-          view: 'result',
+          view: state.view === 'compare' ? 'compare' : 'result',
           blended: answer.blended,
+          variants: count > 1 ? { count, chosen: 0, seeds: answer.seeds ?? [], version: answer.version } : null,
           status: answer.blended
-            ? { text: 'Blended in. Save it, send it on, or use it as the image to go on.', tone: 'success' }
-            : { text: answer.warning || 'The model pass failed.', tone: 'warning' },
-        })
+            ? answer.warning
+              ? { text: answer.warning + left, tone: 'warning' }
+              : { text: done + left, tone: 'success' }
+            : { text: (answer.warning || 'The model pass failed.') + left, tone: 'warning' },
+        }))
       } catch (error) {
         fail(error)
       } finally {

@@ -33,6 +33,7 @@ type Gesture =
   | { kind: 'brush'; key: string; points: Point[] }
   | { kind: 'path'; key: string; points: Point[] }
   | { kind: 'warp'; key: string; row: number; col: number; start: Point; moves: Point[][] }
+  | { kind: 'split' }
 
 const WARP_ROWS = 3
 const WARP_COLS = 4
@@ -237,6 +238,51 @@ function StrokeLine({ stroke, opacity = 0.45 }: { stroke: Stroke; opacity?: numb
   )
 }
 
+const CLOSEUP_W = 176
+const CLOSEUP_H = 72
+
+/** The box around all the selected text, with a margin: what a variant's thumbnail shows. */
+function textArea(outlines: Point[][]): [number, number, number, number] | null {
+  const all = outlines.flat()
+  if (!all.length) return null
+  const xs = all.map((p) => p[0])
+  const ys = all.map((p) => p[1])
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  const pad = Math.max(8, 0.15 * Math.max(x1 - x0, y1 - y0))
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad]
+}
+
+/** A variant shown close up on its text, so the letters can be told apart. */
+function Closeup({
+  src,
+  alt,
+  width,
+  height,
+  area,
+}: {
+  src: string
+  alt: string
+  width: number
+  height: number
+  area: [number, number, number, number] | null
+}) {
+  const [x0, y0, x1, y1] = area ?? [0, 0, width, height]
+  const scale = Math.min(CLOSEUP_W / (x1 - x0), CLOSEUP_H / (y1 - y0))
+  const left = CLOSEUP_W / 2 - ((x0 + x1) / 2) * scale
+  const top = CLOSEUP_H / 2 - ((y0 + y1) / 2) * scale
+  return (
+    <div className="relative overflow-hidden bg-black" style={{ width: CLOSEUP_W, height: CLOSEUP_H }}>
+      <img
+        src={src}
+        alt={alt}
+        draggable={false}
+        className="absolute max-w-none"
+        style={{ left, top, width: width * scale, height: height * scale }}
+      />
+    </div>
+  )
+}
+
 /** The image to click on, with what was found and what is selected drawn over it. */
 export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const session = useStore((state) => state.session)
@@ -248,6 +294,8 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const view = useStore((state) => state.view)
   const setView = useStore((state) => state.setView)
   const resultVersion = useStore((state) => state.resultVersion)
+  const variants = useStore((state) => state.variants)
+  const choose = useStore((state) => state.choose)
   const loading = useStore((state) => state.loading)
   const picking = useStore((state) => state.picking)
   const blending = useStore((state) => state.blending)
@@ -267,6 +315,7 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const [painting, setPainting] = useState<Stroke | null>(null)
   const [drawing, setDrawing] = useState<Point[] | null>(null)
   const [warping, setWarping] = useState<{ key: string; moves: Point[][] } | null>(null)
+  const [split, setSplit] = useState(0.5) // where the compare view parts the image, as a share of its width
   const [pointer, setPointer] = useState<Point | null>(null)
   const [hover, setHover] = useState<number | null>(null)
 
@@ -389,6 +438,10 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
       setWarping({ key: now.key, moves: warpedBy(now, imagePoint(event)) })
       return
     }
+    if (now.kind === 'split') {
+      if (session) setSplit(Math.min(1, Math.max(0, imagePoint(event)[0] / session.width)))
+      return
+    }
     const dx = event.clientX - now.x
     const dy = event.clientY - now.y
     if (!now.moved && Math.hypot(dx, dy) < DRAG) return
@@ -400,6 +453,7 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
     const done = gesture.current
     gesture.current = null
     if (!done || !session) return
+    if (done.kind === 'split') return
     if (done.kind === 'handle') {
       const final = moved(done.draft, done.grip, done.start, imagePoint(event))
       const unchanged = final.bend === done.draft.bend && final.corners.every((c, i) => c === done.draft.corners[i])
@@ -466,10 +520,17 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
     )
   }
 
-  const showResult = view === 'result' && resultVersion !== null
-  const url = showResult
-    ? api.imageUrl(session.session, 'result', resultVersion!)
-    : api.imageUrl(session.session, 'image', session.version)
+  const comparing = view === 'compare' && resultVersion !== null
+  const showResult = (view === 'result' || comparing) && resultVersion !== null
+  const resultUrl = resultVersion !== null ? api.imageUrl(session.session, 'result', resultVersion) : ''
+  const imageUrl = api.imageUrl(session.session, 'image', session.version)
+  const url = showResult && !comparing ? resultUrl : imageUrl
+  const grabSplit = (event: React.PointerEvent) => {
+    if (event.button !== 0) return
+    event.stopPropagation()
+    box.current?.setPointerCapture(event.pointerId)
+    gesture.current = { kind: 'split' }
+  }
   const stroke = 2 / current.scale
   const label = 14 / current.scale
   const brushing = mode === 'brush'
@@ -511,6 +572,37 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
             className="pointer-events-none block size-full select-none shadow-2xl"
             style={{ imageRendering: current.scale > 2 ? 'pixelated' : 'auto' }}
           />
+          {comparing && (
+            <>
+              {/* The result over the image, cut away left of the divider: before on the left, after on the right. */}
+              <img
+                src={resultUrl}
+                alt=""
+                draggable={false}
+                className="pointer-events-none absolute inset-0 block size-full select-none"
+                style={{
+                  imageRendering: current.scale > 2 ? 'pixelated' : 'auto',
+                  clipPath: `inset(0 0 0 ${split * 100}%)`,
+                }}
+              />
+              <div
+                className="absolute top-0 bottom-0 z-10 cursor-ew-resize"
+                style={{ left: `${split * 100}%`, width: 16 / current.scale, marginLeft: -8 / current.scale }}
+                onPointerDown={grabSplit}
+              >
+                <div className="mx-auto h-full bg-white shadow" style={{ width: 2 / current.scale }} />
+                <div
+                  className="absolute top-1/2 left-1/2 rounded-full border-white bg-black/60 shadow"
+                  style={{
+                    width: 22 / current.scale,
+                    height: 22 / current.scale,
+                    borderWidth: 2 / current.scale,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                />
+              </div>
+            </>
+          )}
           <svg
             className="absolute inset-0 size-full overflow-visible"
             viewBox={`0 0 ${session.width} ${session.height}`}
@@ -623,16 +715,49 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
       <div className="pointer-events-none absolute top-3 left-3 flex gap-2">
         <div className="pointer-events-auto rounded-md bg-popover/90 shadow backdrop-blur">
           <ToggleGroup
-            value={showResult ? 'result' : 'image'}
+            value={comparing ? 'compare' : showResult ? 'result' : 'image'}
             onValueChange={(value) => setView(value)}
             items={[
               { value: 'image', label: 'Original', hint: 'The image as it is, with the outlines to click (O)' },
               { value: 'result', label: 'Result', hint: 'The image with the new text (O)' },
+              {
+                value: 'compare',
+                label: 'Compare',
+                hint: 'Before on the left, after on the right: drag the divider across the text',
+              },
             ]}
             className="border-0"
           />
         </div>
       </div>
+
+      {variants && (
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-md bg-popover/90 p-1.5 shadow backdrop-blur">
+          {Array.from({ length: variants.count }, (_, index) => (
+            <Tooltip key={index} content={`Variant ${index + 1}, seed ${variants.seeds[index] ?? '?'}`} side="top">
+              <button
+                type="button"
+                onClick={() => void choose(index)}
+                className={cn(
+                  'relative overflow-hidden rounded border-2 transition-colors',
+                  index === variants.chosen ? 'border-chosen' : 'border-transparent opacity-70 hover:opacity-100',
+                )}
+              >
+                <Closeup
+                  src={api.imageUrl(session.session, `variant-${index}`, variants.version)}
+                  alt={`Variant ${index + 1}`}
+                  width={session.width}
+                  height={session.height}
+                  area={textArea(items.map((item) => item.shape.outline))}
+                />
+                <span className="absolute top-0.5 left-0.5 rounded bg-black/60 px-1 text-[10px] font-bold text-white">
+                  {index + 1}
+                </span>
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+      )}
 
       <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-1 rounded-md bg-popover/90 p-1 shadow backdrop-blur">
         <Tooltip content="Zoom out" side="top">

@@ -73,7 +73,7 @@ class WebUIHost(web.Host):
                 sampler_name=model["sampler"],
                 width=int(model["resolution"]),
                 height=int(model["resolution"]),
-                seed=-1,
+                seed=int(model.get("seed", -1)),
                 do_not_save_samples=True,
                 do_not_save_grid=True,
             )
