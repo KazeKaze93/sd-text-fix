@@ -32,6 +32,7 @@ from .fonts import list_fonts
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTENSION = os.path.basename(BASE_DIR)
 SETTINGS_FILE = os.path.join(BASE_DIR, "user_settings.json")
+PRESETS_FILE = os.path.join(BASE_DIR, "user_presets.json")
 PREFIX = "/text_fix"
 MAX_SESSIONS = 8
 UNDO_STEPS = 8
@@ -547,6 +548,134 @@ def draw(session, items, look):
     return (rgb if done else None), done
 
 
+ERASE_LINE = "-"
+
+
+def by_prominence(found):
+    # type: (List[Selection]) -> List[Selection]
+    """The lines found, the most prominent first: the largest, then the most clearly text."""
+    return sorted(found, key=lambda selection: (-selection.width() * selection.height(), -selection.score))
+
+
+def auto_replace(rgb, lines, look):
+    # type: (np.ndarray, str, Look) -> Tuple[np.ndarray, List[Selection]]
+    """A list of replacements applied without a click: the first line goes onto the most
+    prominent text found, the second onto the next one, and so on. An empty line leaves that
+    text as it is, a line with only a dash erases it. Returns the image and what was done."""
+    wanted = (lines or "").replace("\r", "").split("\n")
+    while wanted and not wanted[-1].strip():
+        wanted.pop()
+    if not wanted:
+        return rgb, []
+    done = []
+    for selection, line in zip(by_prominence(find_all(rgb)), wanted):
+        line = " ".join(line.split())
+        if not line:
+            continue
+        rgb = erase(rgb, selection) if line == ERASE_LINE else replace(rgb, selection, line, look)
+        done.append(selection)
+    return rgb, done
+
+
+def look_named(name):
+    # type: (Any) -> Look
+    """A saved preset by its name; the editor's own look when there is no such preset."""
+    presets = load_presets()
+    values = presets.get(name) if isinstance(name, str) else None
+    return make_look(values if values is not None else load_settings()["look"])
+
+
+# ---------------------------------------------------------------- a whole folder at once
+
+IMAGE_FILES = (".png", ".jpg", ".jpeg", ".webp")
+_batch_lock = threading.Lock()
+BATCH = {"running": False, "stop": False, "done": 0, "total": 0, "changed": 0, "failed": 0, "output": "",
+         "current": "", "error": "", "warnings": []}  # type: Dict[str, Any]
+
+
+def _batch_state():
+    with _batch_lock:
+        state = dict(BATCH)
+        state["warnings"] = list(BATCH["warnings"][-5:])
+        return state
+
+
+def _run_batch(host, files, output, lines, look, blend, model):
+    for path in files:
+        with _batch_lock:
+            if BATCH["stop"]:
+                break
+            BATCH["current"] = os.path.basename(path)
+        try:
+            image = Image.open(path)
+            image.load()
+            parameters = image.info.get("parameters") if isinstance(image.info.get("parameters"), str) else None
+            rgb, done = auto_replace(np.asarray(image.convert("RGB")), lines, look)
+            result = Image.fromarray(rgb)
+            if done and blend:
+                prompt, negative = prompts_of(parameters)
+                pass_model, _ = model_prompts(dict(model, prompt=prompt, negative=negative))
+                for selection in done:
+                    result = host.blend(result, selection, dict(pass_model, seed=random.randrange(0, 2 ** 31))).convert("RGB")
+            info = None
+            if parameters:
+                info = PngImagePlugin.PngInfo()
+                info.add_text("parameters", parameters)
+            name = os.path.splitext(os.path.basename(path))[0] + ".png"
+            result.save(os.path.join(output, name), "PNG", pnginfo=info)
+            with _batch_lock:
+                BATCH["changed"] += 1 if done else 0
+                if not done:
+                    BATCH["warnings"].append("%s: no text found to replace" % os.path.basename(path))
+        except Exception as error:  # one bad file must not stop the rest
+            with _batch_lock:
+                BATCH["failed"] += 1
+                BATCH["warnings"].append("%s: %s" % (os.path.basename(path), error))
+        with _batch_lock:
+            BATCH["done"] += 1
+    with _batch_lock:
+        BATCH["running"] = False
+        BATCH["current"] = ""
+
+
+def answer_batch(body, host):
+    """Start a whole folder (every image in it gets the list of replacements, and the model
+    pass when asked), stop it, or tell how far it got."""
+    body = body if isinstance(body, dict) else {}
+    action = body.get("action")
+    if action == "status":
+        return 200, _batch_state()
+    if action == "stop":
+        with _batch_lock:
+            BATCH["stop"] = True
+        return 200, _batch_state()
+    if not host.allows_folders():
+        return 403, {"error": "Folders can be processed only when the host is reached from this computer alone."}
+    folder = str(body.get("input") or "").strip().strip('"')
+    if not folder or not os.path.isdir(folder):
+        return 400, {"error": "That folder does not exist."}
+    lines = body.get("lines") if isinstance(body.get("lines"), str) else ""
+    if not lines.strip():
+        return 400, {"error": "Type at least one line of new text."}
+    files = sorted(os.path.join(folder, name) for name in os.listdir(folder) if name.lower().endswith(IMAGE_FILES))
+    if not files:
+        return 400, {"error": "There are no images in that folder."}
+    blend = bool(body.get("blend")) and host.can_blend()
+    with _batch_lock:
+        if BATCH["running"]:
+            return 409, {"error": "A folder is being processed already."}
+        output = os.path.join(host.output_folder(), "textfix-%s" % time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(output, exist_ok=True)
+        BATCH.update({"running": True, "stop": False, "done": 0, "total": len(files), "changed": 0, "failed": 0,
+                      "output": os.path.normpath(output), "current": "", "error": "", "warnings": []})
+    look = make_look(clean_look(body.get("look")))
+    model = clean_model(body.get("model"))
+    worker = threading.Thread(target=_run_batch, args=(host, files, output, lines, look, blend, model),
+                              name="text_fix_batch", daemon=True)
+    worker.start()
+    return 200, _batch_state()
+
+
 # ---------------------------------------------------------------- what the routes do
 
 class Host(object):
@@ -577,6 +706,15 @@ class Host(object):
         """The ControlNet models the pass can be guided by; empty when there are none."""
         return []
 
+    def output_folder(self):
+        """Where a processed folder goes: a new folder inside this one."""
+        return os.path.join(BASE_DIR, "saved")
+
+    def allows_folders(self):
+        """Reading a folder named on the page is let only to a host that is not reached from
+        other computers."""
+        return False
+
     def can_blend(self):
         return False
 
@@ -591,7 +729,7 @@ def answer_options(host):
     except Exception:  # ControlNet is an extra: the editor works without it
         controlnets = []
     return 200, {"fonts": fonts, "samplers": host.samplers(), "canBlend": host.can_blend(), "host": host.name,
-                 "controlnets": controlnets,
+                 "controlnets": controlnets, "presets": load_presets(),
                  "settings": settings, "defaults": {"look": LOOK_DEFAULTS, "model": MODEL_DEFAULTS},
                  "limits": LIMITS}
 
@@ -834,6 +972,45 @@ def answer_save(body, host):
     return 200, {"path": os.path.normpath(str(path))}
 
 
+MAX_PRESETS = 60
+
+
+def load_presets():
+    # type: () -> Dict[str, Dict[str, Any]]
+    """The looks saved under a name, each checked as the page's look is."""
+    try:
+        with io.open(PRESETS_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (IOError, OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(name)[:60]: clean_look(look) for name, look in list(data.items())[:MAX_PRESETS] if str(name).strip()}
+
+
+def answer_presets(body):
+    """Save the look under a name, or delete a saved one. Answers with all of them."""
+    body = body if isinstance(body, dict) else {}
+    name = " ".join(str(body.get("name", "")).split())[:60]
+    if not name:
+        return 400, {"error": "A preset needs a name."}
+    presets = load_presets()
+    if body.get("action") == "delete":
+        presets.pop(name, None)
+    else:
+        if name not in presets and len(presets) >= MAX_PRESETS:
+            return 400, {"error": "There are %d presets already: delete one first." % MAX_PRESETS}
+        presets[name] = clean_look(body.get("look"))
+    try:
+        temporary = PRESETS_FILE + ".tmp"
+        with io.open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(presets, handle, indent=2, ensure_ascii=False)
+        os.replace(temporary, PRESETS_FILE)
+    except (IOError, OSError) as error:
+        return 500, {"error": "Could not keep the presets: %s" % error}
+    return 200, {"presets": presets}
+
+
 def answer_settings(body):
     try:
         return 200, {"settings": save_settings(body)}
@@ -876,7 +1053,7 @@ def remember_node_image(node, image):
 POSTS = {
     "/find": answer_find, "/pick": answer_pick, "/resolve": answer_resolve, "/preview": answer_preview,
     "/apply": answer_apply, "/undo": answer_undo, "/settings": answer_settings, "/session/node": answer_node,
-    "/match": answer_match, "/choose": answer_choose,
+    "/match": answer_match, "/choose": answer_choose, "/presets": answer_presets,
 }
 
 
@@ -936,6 +1113,11 @@ def register(app, host):
     async def save(request: Request):
         body = await body_of(request)
         return reply(await run_in_threadpool(answer_save, body, host))
+
+    @app.post(PREFIX + "/batch")
+    async def batch(request: Request):
+        body = await body_of(request)
+        return reply(await run_in_threadpool(answer_batch, body, host))
 
     def add_post(path, function):
         async def route(request: Request):
@@ -1025,6 +1207,10 @@ def register_aiohttp(routes, host=None):
     @routes.post(PREFIX + "/save")
     async def save(request):
         return reply(await threaded(answer_save, await body_of(request), host))
+
+    @routes.post(PREFIX + "/batch")
+    async def batch(request):
+        return reply(await threaded(answer_batch, await body_of(request), host))
 
     def add_post(path, function):
         async def route(request):

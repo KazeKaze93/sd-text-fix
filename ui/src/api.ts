@@ -24,6 +24,18 @@ function post<T>(path: string, body: unknown): Promise<T> {
   }).then((response) => unwrap<T>(response))
 }
 
+/** How far a whole folder has got. */
+export interface BatchState {
+  running: boolean
+  done: number
+  total: number
+  changed: number
+  failed: number
+  output: string
+  current: string
+  warnings: string[]
+}
+
 export interface ItemBody {
   recipe: Recipe
   text: string
@@ -78,6 +90,17 @@ export const api = {
   undo: (session: string) => post<SessionInfo>('/undo', { session }),
 
   save: (session: string, tab: string) => post<{ path: string }>('/save', { session, tab }),
+
+  /** Save the look under a name, or delete a saved one; answers with all of them. */
+  presets: (action: 'save' | 'delete', name: string, look?: Look) =>
+    post<{ presets: Record<string, Look> }>('/presets', { action, name, look }),
+
+  /** A whole folder: start it, stop it, or ask how far it got. */
+  batch: (
+    body:
+      | { action: 'status' | 'stop' }
+      | { action: 'start'; input: string; lines: string; blend: boolean; look: Look; model: Model },
+  ) => post<BatchState>('/batch', body),
 
   saveSettings: (settings: Settings) => post<{ settings: Settings }>('/settings', settings),
 

@@ -3,8 +3,11 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  FolderSync,
   Grid3x3,
+  ImageUp,
   Images,
+  Paintbrush,
   MousePointerClick,
   PenTool,
   Plus,
@@ -16,7 +19,10 @@ import {
   X,
 } from 'lucide-react'
 
+import { useState } from 'react'
+
 import { inFrame, tellHost } from '@/bridge'
+import { Batch } from '@/components/Batch'
 import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
 import { Slider, ToggleGroup, Tooltip } from '@/components/ui/controls'
@@ -46,6 +52,7 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
   const save = useStore((state) => state.save)
   const toGallery = useStore((state) => state.toGallery)
   const node = useStore((state) => state.node)
+  const [folder, setFolder] = useState(false)
   const hasResult = resultVersion !== null
   const a1111 = options?.host !== 'comfyui'
 
@@ -124,6 +131,12 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
                 <FolderOpen />
               </Button>
             </Tooltip>
+            <Tooltip content="A whole folder at once: the same list of new texts on every image in it">
+              <Button variant="ghost" size="icon-sm" onClick={() => setFolder(true)} aria-label="A whole folder">
+                <FolderSync />
+              </Button>
+            </Tooltip>
+            {folder && <Batch onClose={() => setFolder(false)} />}
             <Tooltip content="Go back to the image before the last “Use as the image”">
               <Button variant="ghost" size="sm" disabled={!session?.history} onClick={() => void undo()}>
                 <Undo2 /> <Wide>Undo</Wide>
@@ -142,6 +155,30 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
               <Save /> Save
             </Button>
           </Tooltip>
+        )}
+        {a1111 && inFrame && !node && (
+          <>
+            <Tooltip content="Send the result, with the generation parameters, to the img2img tab">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!session}
+                onClick={() => session && tellHost({ type: 'TF_SEND', session: session.session, target: 'img2img' })}
+              >
+                <ImageUp /> <Wide>img2img</Wide>
+              </Button>
+            </Tooltip>
+            <Tooltip content="Send the result, with the generation parameters, to the inpaint tab">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!session}
+                onClick={() => session && tellHost({ type: 'TF_SEND', session: session.session, target: 'inpaint' })}
+              >
+                <Paintbrush /> <Wide>Inpaint</Wide>
+              </Button>
+            </Tooltip>
+          </>
         )}
         {a1111 && inFrame && !node && (
           <Tooltip content="Put the result into the gallery of the tab it came from, and close">

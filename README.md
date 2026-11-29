@@ -23,6 +23,7 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 - [Erasing](#erasing)
 - [Along a path, bent by hand](#along-a-path-bent-by-hand)
 - [The look of the letters](#the-look-of-the-letters)
+- [Without opening the editor](#without-opening-the-editor)
 - [Settings](#settings)
 - [The model pass](#the-model-pass)
 - [ComfyUI](#comfyui)
@@ -106,9 +107,15 @@ The 🔤 button under the gallery of txt2img and img2img opens the editor the sa
 | **Side panel** | A text field for every selected line, the look of the letters, and the model pass. |
 | **Status line** | What to do next, and what went wrong when something did. |
 
-`Use as the image` makes the result the image to go on with the next text. `Undo` takes that back. `Save` writes the result to the host's output folder for images (the img2img one, unless a common folder is set), with the generation parameters of the source image kept. `To gallery` puts the result into the gallery of the tab the image came from and closes the editor. `Esc` closes it too.
+`Use as the image` makes the result the image to go on with the next text. `Undo` takes that back. `Save` writes the result to the host's output folder for images (the img2img one, unless a common folder is set), with the generation parameters of the source image kept. `To gallery` puts the result into the gallery of the tab the image came from and closes the editor. `img2img` and `Inpaint` put it there too, then send it on to that tab with the generation parameters, as the host's own buttons under the gallery do. `Esc` closes the editor.
 
-The settings of the look and of the model pass are kept between sessions.
+The settings of the look and of the model pass are kept between sessions. `Preset`, at the top of `Letters`, keeps a whole look (font, colors, outline, shadow, material and the rest) under a name: `Save` stores the look as it is, the list brings one back, the bin deletes it. The auto mode and a whole folder can use presets too.
+
+## Without opening the editor
+
+**The auto mode.** Under the generation settings of txt2img and img2img, `Text Fix: replace the text by itself` puts a list of new texts onto every image the generation makes, before it is saved. One line for each text found: the first line goes onto the most prominent text (the largest), the second onto the next one, and so on. An empty line leaves that text as it is; a line with only a dash (`-`) erases it. `Look` is the editor's look or one of its presets (🔄 reads the presets again); `Blend in with the model` runs the model pass over the new letters inside the generation, at the given strength, with the generation's own prompt cleaned of words that ask for text.
+
+**A whole folder.** The folder icon in the editor's top bar opens `A whole folder at once`: the path of a folder, and the same list of new texts. Every PNG, JPG and WebP in it gets the list, with the look of the side panel and, when asked, the model pass with the prompt each image carries. The results go into a new folder `textfix-<date>` in the host's output folder for images (ComfyUI: its output folder); the originals stay as they are. A folder can be named only when the host is reached from this computer alone (not with `--listen` or `--share`).
 
 ## Several lines at once
 
@@ -242,7 +249,14 @@ The pass has a random seed. When it changes a letter, pick another variant, pres
 
 Place `Text Fix` after `VAE Decode` and run the workflow once. Then press `Open editor` on the node: the same editor opens with the image the node received. What you select and type there, and the look, are kept in the node, and the next run of the workflow gives the picture the editor showed.
 
-The model pass belongs to the workflow in ComfyUI: feed the node's `image` and `mask` outputs to an inpainting pass with a denoise of 0.25 to 0.35.
+The model pass belongs to the workflow in ComfyUI. The `Text Fix Blend` node does it in one step: feed it the `image` and `mask` of `Text Fix`, and the model, the two conditionings and the VAE of the workflow. Like the A1111 family's pass, it cuts out the place of the new text with `padding` pixels around it, enlarges it to `resolution`, repaints it at a low `denoise` (0.25 to 0.35) and pastes it back with soft edges. Leave the words that ask for text out of the positive prompt and put `text, letters, watermark` in the negative.
+
+| `Text Fix Blend` input | |
+|---|---|
+| `image`, `mask` | From `Text Fix`. |
+| `model`, `positive`, `negative`, `vae` | From the checkpoint and the text encoders of the workflow. |
+| `seed`, `steps`, `cfg`, `sampler_name`, `scheduler`, `denoise` | As in a KSampler. |
+| `resolution`, `padding` | The size the spot is enlarged to (1024 for SDXL, 512 to 768 for SD 1.5), and how much of the surroundings the model sees. |
 
 Without the editor, the node picks the text itself:
 

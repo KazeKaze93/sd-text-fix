@@ -1,9 +1,24 @@
-import { Brush, Combine, Eraser, Grid3x3, LoaderCircle, PenTool, RotateCcw, ScanSearch, Sparkles, Split, X } from 'lucide-react'
+import { useState } from 'react'
+import {
+  Brush,
+  Combine,
+  Eraser,
+  Grid3x3,
+  LoaderCircle,
+  PenTool,
+  RotateCcw,
+  Save,
+  ScanSearch,
+  Sparkles,
+  Split,
+  Trash2,
+  X,
+} from 'lucide-react'
 
 import { useStore } from '@/store'
 import type { Effect } from '@/types'
 import { Button } from '@/components/ui/button'
-import { Field, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
+import { Field, Input, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
 import { fontFamilyOf } from '@/fonts'
 import { cn } from '@/lib/utils'
 
@@ -197,6 +212,70 @@ function Lines() {
   )
 }
 
+/** Looks saved under a name: pick one, save the current look, delete one. */
+function Presets() {
+  const presets = useStore((state) => state.presets)
+  const preset = useStore((state) => state.preset)
+  const applyPreset = useStore((state) => state.applyPreset)
+  const savePreset = useStore((state) => state.savePreset)
+  const deletePreset = useStore((state) => state.deletePreset)
+  const [naming, setNaming] = useState<string | null>(null)
+  const names = Object.keys(presets)
+
+  if (naming !== null) {
+    const done = () => {
+      void savePreset(naming)
+      setNaming(null)
+    }
+    return (
+      <div className="flex gap-2">
+        <Input
+          autoFocus
+          value={naming}
+          placeholder="A name for this look"
+          onChange={(event) => setNaming(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') done()
+            if (event.key === 'Escape') setNaming(null)
+          }}
+          className="h-8"
+        />
+        <Button size="sm" className="h-8" disabled={!naming.trim()} onClick={done}>
+          Save
+        </Button>
+        <Button variant="ghost" size="icon-sm" className="h-8" onClick={() => setNaming(null)} aria-label="Cancel">
+          <X />
+        </Button>
+      </div>
+    )
+  }
+  return (
+    <div className="flex gap-2">
+      <div className="min-w-0 flex-1">
+        <Select
+          value={names.includes(preset) ? preset : ''}
+          onValueChange={applyPreset}
+          options={names}
+          disabled={!names.length}
+          placeholder={names.length ? 'Pick a saved look' : 'No presets yet'}
+        />
+      </div>
+      <Tooltip content="Save the look as it is now under a name">
+        <Button variant="outline" size="sm" className="h-8" onClick={() => setNaming(names.includes(preset) ? preset : '')}>
+          <Save /> Save
+        </Button>
+      </Tooltip>
+      {names.includes(preset) && (
+        <Tooltip content={`Delete “${preset}”`}>
+          <Button variant="ghost" size="icon-sm" className="h-8" onClick={() => void deletePreset(preset)} aria-label="Delete the preset">
+            <Trash2 />
+          </Button>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
 function Letters() {
   const options = useStore((state) => state.options)
   const look = useStore((state) => state.look)
@@ -212,6 +291,9 @@ function Letters() {
 
   return (
     <Section title="Letters">
+      <Field label="Preset" hint="The whole look (font, colors, outline, material and the rest) saved under a name">
+        <Presets />
+      </Field>
       <Field label="Font">
         <div className="flex gap-2">
           <div className="min-w-0 flex-1">

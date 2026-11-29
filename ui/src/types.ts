@@ -145,6 +145,8 @@ export interface Options {
   samplers: string[]
   /** The ControlNet models the host has; empty when it has none. */
   controlnets?: string[]
+  /** Looks saved under a name. */
+  presets?: Record<string, Look>
   canBlend: boolean
   host: 'a1111' | 'comfyui'
   settings: Settings

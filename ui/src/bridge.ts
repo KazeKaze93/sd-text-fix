@@ -22,6 +22,7 @@ export type FrameMessage =
   | { type: 'TF_READY' }
   | { type: 'TF_CLOSE' }
   | { type: 'TF_TO_GALLERY'; session: string }
+  | { type: 'TF_SEND'; session: string; target: 'img2img' | 'inpaint' }
   | { type: 'TF_STATE'; state: NodeState }
 
 export const inFrame = window.parent !== window
