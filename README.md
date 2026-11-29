@@ -102,7 +102,7 @@ The 🔤 button under the gallery of txt2img and img2img opens the editor the sa
 | | |
 |---|---|
 | **Top bar** | How a click picks text, the search, and what is done with the result. |
-| **Image** | Yellow: what the search found. Green with a number: what is selected. `Original` and `Result` switch between the image and the new text (the `O` key does the same). The mouse wheel zooms, a drag moves the image. |
+| **Image** | Yellow: what the search found. Green with a number: what is selected. `Original` and `Result` switch between the image and the new text (the `O` key does the same); `Compare` puts them side by side under a divider. The mouse wheel zooms, a drag moves the image. |
 | **Side panel** | A text field for every selected line, the look of the letters, and the model pass. |
 | **Status line** | What to do next, and what went wrong when something did. |
 
@@ -226,12 +226,17 @@ What the search left behind (a stray letter, an underline, a mark next to the te
 | | |
 |---|---|
 | Denoising strength | How much the model may repaint. 0.25 to 0.35 keeps the letters readable. Higher values bring the gibberish back, one letter at a time. |
-| Prompt | Filled from the image when it carries its generation parameters. An empty prompt works too. Words that ask for text ("text on clothes") make the model add letters of its own nearby: take them out. |
+| Guide by the letters' edges | Shown when the host has ControlNet models (built into Forge and reForge; the ControlNet extension in AUTOMATIC1111). A canny or lineart model holds the edges of the drawn letters, so the strength can go up to about 0.45 and the surface takes more of the model's texture while the letters keep their shape. `Guide weight` sets how firmly. It doubles the time of a pass. |
+| Variants | 1 to 4 passes, each with a seed of its own. They show close up under the image; a click makes one the result. Each takes as long as one pass. |
+| Prompt | Filled from the image when it carries its generation parameters. An empty prompt works too. |
+| Leave out words that ask for text | On by default. Tags such as `large text printed on hoodie`, `sign that says "OPEN"`, `logo` or `english text` make the model write letters of its own, so they are left out of this pass (the field keeps them), and `text, letters, watermark` goes into the negative. LoRA calls are kept whatever their names say. The status line names what was left out. |
 | Sampler, Steps, CFG | As in img2img. |
 | Resolution | The size the spot is enlarged to for the pass. 1024 for SDXL models, 512 to 768 for SD 1.5. |
 | Context | How much of the surroundings the model sees. |
 
-The pass has a random seed. When it changes a letter, press the button again or lower the strength.
+The pass has a random seed. When it changes a letter, pick another variant, press the button again or lower the strength.
+
+`Compare`, beside `Original` and `Result`, shows the image before on the left and after on the right; drag the divider across the text.
 
 ## ComfyUI
 

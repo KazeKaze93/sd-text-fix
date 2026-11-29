@@ -14,6 +14,7 @@ import collections
 import io
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -51,12 +52,65 @@ COLOR_KEYS = ("color", "color2", "outlineColor", "shadowColor")
 WARP_ROWS, WARP_COLS = 3, 4  # the grid of a hand warp
 MODEL_DEFAULTS = {
     "strength": 0.3, "steps": 24, "cfg": 5.0, "sampler": "Euler a", "resolution": 1024, "padding": 64,
+    "variants": 1, "cleanPrompt": True, "guide": "", "guideWeight": 0.6,
 }
+MAX_VARIANTS = 4
+
+# Tags of a prompt that ask the model for text. In a pass over new letters they make it write
+# letters of its own, so the pass leaves them out.
+ASKS_FOR_TEXT = re.compile(
+    r"\b(text|texts|letter|letters|lettering|lettered|word|words|wording|writing|written|typography|"
+    r"typeface|font|fonts|calligraphy|inscription|inscribed|caption|captions|headline|slogan|logo|logos|"
+    r"label|labels|says|saying|signage|graffiti|watermark|signature|speech bubble|title|subtitles?)\b",
+    re.IGNORECASE)
+QUOTED = re.compile(r"[\"“”][^\"“”]*[\"“”]")
+NO_TEXT = ("text", "letters", "watermark")
+
+
+def clean_prompt(prompt):
+    # type: (str) -> Tuple[str, List[str]]
+    """The prompt without the tags that ask for text, and the tags left out. A tag is a part
+    between commas; LoRA and embedding calls (<...>) are kept whatever their names say."""
+    kept, removed = [], []
+    for tag in (prompt or "").split(","):
+        words = tag.strip()
+        if not words:
+            continue
+        if "<" not in words and (ASKS_FOR_TEXT.search(words) or QUOTED.search(words)):
+            removed.append(words.strip("()[]{} "))
+            # Keep the brackets of a weighted group the tag opened or closed, so the rest
+            # of the prompt is read the same way.
+            brackets = "".join(char for char in words if char in "()[]")
+            weight = re.search(r":\s*[\d.]+\s*\)\s*$", words)
+            if weight:
+                brackets = brackets.replace(")", "", 1)
+                kept.append(":" + weight.group(0).split(":", 1)[1].strip())
+            if brackets:
+                kept.append(brackets)
+            continue
+        kept.append(words)
+    text = ", ".join(kept)
+    text = re.sub(r",\s*([)\]])", r"\1", text)
+    text = re.sub(r",\s*:", ":", text)
+    text = re.sub(r"([(\[])\s*,\s*", r"\1", text)
+    text = re.sub(r"\(\s*:[\d.\s]+\)|\(\s*\)|\[\s*\]", "", text)
+    text = re.sub(r"(,\s*){2,}", ", ", text).strip(" ,")
+    return text, removed
+
+
+def negative_without_text(negative):
+    # type: (str) -> str
+    """The negative prompt with "text, letters, watermark" at its end, unless it has them."""
+    have = set(part.strip().lower() for part in (negative or "").split(","))
+    wanted = [word for word in NO_TEXT if word not in have]
+    if not wanted:
+        return negative
+    return ", ".join([part for part in [(negative or "").strip(" ,")] if part] + wanted)
 LIMITS = {
     "size": (0.5, 2.0), "fill": (0.0, 1.0), "weight": (-1.0, 1.0), "uneven": (0.0, 1.0), "seed": (0, 1000),
     "shading": (0.0, 1.0), "opacity": (0.3, 1.0), "soften": (0.0, 3.0), "shiftX": (-2.0, 2.0), "shiftY": (-2.0, 2.0),
     "strength": (0.05, 0.6), "steps": (4, 60), "cfg": (1.0, 15.0), "resolution": (512, 1536), "padding": (16, 256),
-    "reach": (0.1, 1.0), "split": (0.0, 1.0), "outline": (0.0, 0.3), "shadow": (0.0, 1.0), "shadowX": (-0.5, 0.5),
+    "reach": (0.1, 1.0), "variants": (1, MAX_VARIANTS), "guideWeight": (0.1, 1.5), "split": (0.0, 1.0), "outline": (0.0, 0.3), "shadow": (0.0, 1.0), "shadowX": (-0.5, 0.5),
     "shadowY": (-0.5, 0.5), "shadowBlur": (0.0, 0.5), "effectStrength": (0.0, 1.0), "relief": (0.0, 1.0),
 }
 
@@ -111,7 +165,9 @@ def clean_model(given):
         if key not in given:
             continue
         value = given[key]
-        if isinstance(default, str):
+        if isinstance(default, bool):
+            out[key] = bool(value)
+        elif isinstance(default, str):
             if isinstance(value, str) and len(value) < 100:
                 out[key] = value
         else:
@@ -321,6 +377,7 @@ class Session(object):
         self.found = None  # type: Optional[List[Selection]]
         self.picked = {}  # type: Dict[str, Optional[Selection]]
         self.result = None  # type: Optional[Image.Image]
+        self.variants = []  # type: List[Image.Image]  # the last model pass, one per seed
         self.png = {}  # type: Dict[str, bytes]
 
     def find(self):
@@ -451,9 +508,16 @@ def session_payload(session):
     }
 
 
+def image_names():
+    return ("image", "result") + tuple("variant-%d" % i for i in range(MAX_VARIANTS))
+
+
 def session_png(session, which):
-    image = session.result if which == "result" and session.result is not None else session.image
-    key = "result" if image is session.result else "image"
+    if which.startswith("variant-") and int(which[8:]) < len(session.variants):
+        image, key = session.variants[int(which[8:])], which
+    else:
+        image = session.result if which == "result" and session.result is not None else session.image
+        key = "result" if image is session.result else "image"
     with _lock:
         cached = session.png.get(key)
     if cached is None:
@@ -509,6 +573,10 @@ class Host(object):
     def samplers(self):
         return []
 
+    def controlnets(self):
+        """The ControlNet models the pass can be guided by; empty when there are none."""
+        return []
+
     def can_blend(self):
         return False
 
@@ -518,7 +586,12 @@ def answer_options(host):
     settings = load_settings()
     if settings["look"]["font"] not in fonts:
         settings["look"]["font"] = "Arial Bold" if "Arial Bold" in fonts else fonts[0]
+    try:
+        controlnets = list(host.controlnets())
+    except Exception:  # ControlNet is an extra: the editor works without it
+        controlnets = []
     return 200, {"fonts": fonts, "samplers": host.samplers(), "canBlend": host.can_blend(), "host": host.name,
+                 "controlnets": controlnets,
                  "settings": settings, "defaults": {"look": LOOK_DEFAULTS, "model": MODEL_DEFAULTS},
                  "limits": LIMITS}
 
@@ -635,10 +708,29 @@ def answer_preview(body):
     with session.lock:
         rgb, done = draw(session, items, look)
         session.result = None if rgb is None else Image.fromarray(rgb)
+        _forget_variants(session)
         session.png.pop("result", None)
         session.version += 1
         version = session.version
     return 200, {"version": version, "empty": rgb is None, "count": len(done)}
+
+
+def _forget_variants(session):
+    for index in range(len(session.variants)):
+        session.png.pop("variant-%d" % index, None)
+    session.variants = []
+
+
+def model_prompts(model):
+    # type: (Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
+    """The model settings as the pass gets them: with the tags that ask for text left out of
+    the prompt and "text" in the negative, unless that is turned off. Also the tags left out."""
+    model = dict(model)
+    if not model.get("cleanPrompt", True):
+        return model, []
+    model["prompt"], removed = clean_prompt(model.get("prompt") or "")
+    model["negative"] = negative_without_text(model.get("negative") or "")
+    return model, removed
 
 
 def answer_blend(body, host):
@@ -649,25 +741,58 @@ def answer_blend(body, host):
         return 400, {"error": "The model pass is not available here."}
     items = clean_items(body.get("items"))
     look = make_look(clean_look(body.get("look")))
-    model = clean_model(body.get("model"))
+    model, removed = model_prompts(clean_model(body.get("model")))
+    count = int(model.get("variants", 1))
     with session.lock:
         rgb, done = draw(session, items, look)
         if rgb is None:
             return 400, {"error": "Type the new text first, or mark a line as erase only."}
-        result = Image.fromarray(rgb)
+        drawn = Image.fromarray(rgb)
+        _forget_variants(session)
+        # One pass per variant, each with a seed of its own: the model repaints the letters a
+        # little differently every time, and one of them is usually right.
+        first = random.randrange(0, 2 ** 31 - MAX_VARIANTS)
+        seeds = []
         try:
-            for selection in done:
-                result = host.blend(result, selection, model).convert("RGB")
-        except Exception as error:  # the drawn text is still worth showing
-            session.result = result
-            session.png.pop("result", None)
-            session.version += 1
-            return 200, {"version": session.version, "blended": False,
-                         "warning": "The text is drawn, but the model pass failed: %s" % error}
-        session.result = result
+            for index in range(count):
+                result = drawn
+                for selection in done:
+                    result = host.blend(result, selection, dict(model, seed=first + index)).convert("RGB")
+                session.variants.append(result)
+                seeds.append(first + index)
+        except Exception as error:  # the drawn text, and the variants made so far, are still worth showing
+            if not session.variants:
+                session.result = drawn
+                session.png.pop("result", None)
+                session.version += 1
+                return 200, {"version": session.version, "blended": False, "removed": removed,
+                             "warning": "The text is drawn, but the model pass failed: %s" % error}
+        session.result = session.variants[0]
         session.png.pop("result", None)
         session.version += 1
-        return 200, {"version": session.version, "blended": True, "count": len(done)}
+        answer = {"version": session.version, "blended": True, "count": len(done), "variants": len(session.variants),
+                  "seeds": seeds, "removed": removed}
+        if len(session.variants) < count:
+            answer["warning"] = "Only %d of %d variants were made: the model pass failed." % (len(session.variants), count)
+        return 200, answer
+
+
+def answer_choose(body):
+    """One of the variants of the last model pass becomes the result."""
+    session, failure = _session_of(body)
+    if failure:
+        return failure
+    try:
+        index = int(body.get("index"))
+    except (TypeError, ValueError):
+        return 400, {"error": "Not a variant."}
+    with session.lock:
+        if not 0 <= index < len(session.variants):
+            return 400, {"error": "There is no such variant: run the model pass again."}
+        session.result = session.variants[index]
+        session.png.pop("result", None)
+        session.version += 1
+        return 200, {"version": session.version, "index": index}
 
 
 def answer_apply(body):
@@ -751,7 +876,7 @@ def remember_node_image(node, image):
 POSTS = {
     "/find": answer_find, "/pick": answer_pick, "/resolve": answer_resolve, "/preview": answer_preview,
     "/apply": answer_apply, "/undo": answer_undo, "/settings": answer_settings, "/session/node": answer_node,
-    "/match": answer_match,
+    "/match": answer_match, "/choose": answer_choose,
 }
 
 
@@ -797,7 +922,7 @@ def register(app, host):
     @app.get(PREFIX + "/image/{session_id}/{which}")
     async def image_bytes(session_id: str, which: str):
         session = get_session(session_id)
-        if session is None or which not in ("image", "result"):
+        if session is None or which not in image_names():
             return reply((404, {"error": "unknown image"}))
         data = await run_in_threadpool(session_png, session, which)
         return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
@@ -888,7 +1013,7 @@ def register_aiohttp(routes, host=None):
     async def image_bytes(request):
         session = get_session(request.match_info["session_id"])
         which = request.match_info["which"]
-        if session is None or which not in ("image", "result"):
+        if session is None or which not in image_names():
             return reply((404, {"error": "unknown image"}))
         data = await threaded(session_png, session, which)
         return aio.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})

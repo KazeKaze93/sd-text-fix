@@ -136,7 +136,7 @@ export default function App() {
         event.preventDefault()
         void state.blend()
       } else if (!typing && (event.key === 'o' || event.key === 'O') && state.resultVersion !== null) {
-        state.setView(state.view === 'result' ? 'image' : 'result')
+        state.setView(state.view === 'image' ? 'result' : 'image')
       }
     }
     window.addEventListener('keydown', onKey)
