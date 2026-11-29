@@ -81,15 +81,46 @@
         } else if (data.type === 'TF_CLOSE') {
             close();
         } else if (data.type === 'TF_TO_GALLERY' && typeof data.session === 'string') {
-            // The hidden Gradio button reads the session id from here and fills the gallery.
-            window.textFixSession = data.session;
-            var button = app().querySelector('#text_fix_to_gallery_' + tab);
-            if (button) {
-                button.click();
-            }
+            toGallery(data.session);
             close();
+        } else if (data.type === 'TF_SEND' && typeof data.session === 'string' &&
+            (data.target === 'img2img' || data.target === 'inpaint')) {
+            // The result goes into the gallery first; the host's own button under the gallery
+            // then carries it, with the generation parameters, to the img2img or inpaint tab.
+            var before = galleryImage();
+            var from = tab;
+            toGallery(data.session);
+            close();
+            afterGalleryChanges(before ? before.url : '', function () {
+                var send = app().querySelector('#' + from + '_send_to_' + data.target);
+                if (send) {
+                    send.click();
+                }
+            });
         }
     });
+
+    // The hidden Gradio button reads the session id from here and fills the gallery.
+    function toGallery(session) {
+        window.textFixSession = session;
+        var button = app().querySelector('#text_fix_to_gallery_' + tab);
+        if (button) {
+            button.click();
+        }
+    }
+
+    // Run `then` once the gallery shows another image than `old`, or after a few seconds.
+    function afterGalleryChanges(old, then) {
+        var waited = 0;
+        var timer = setInterval(function () {
+            waited += 200;
+            var now = galleryImage();
+            if ((now && now.url !== old) || waited >= 8000) {
+                clearInterval(timer);
+                setTimeout(then, 150);
+            }
+        }, 200);
+    }
 
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape' && overlay && overlay.style.display !== 'none') {

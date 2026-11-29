@@ -51,12 +51,12 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 ## Workflow
 
-- [ ] Automatic mode during generation: a text set in advance goes onto the most prominent text of every image.
-- [ ] A whole folder at once.
-- [ ] Presets for the look.
-- [ ] `Send to img2img` and `Send to inpaint` under the result.
-- [ ] A ComfyUI node for the model pass, so the chain need not be built by hand.
-- [ ] A list of replacements: "when N texts are found, write these words".
+- [x] Automatic mode during generation: a text set in advance goes onto the most prominent text of every image.
+- [x] A whole folder at once.
+- [x] Presets for the look.
+- [x] `Send to img2img` and `Send to inpaint` under the result.
+- [x] A ComfyUI node for the model pass, so the chain need not be built by hand.
+- [x] A list of replacements: one line for each text found, the most prominent first; a dash erases.
 
 ## Known weak spots
 

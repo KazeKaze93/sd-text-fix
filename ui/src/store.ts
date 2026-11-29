@@ -111,6 +111,9 @@ interface State {
   /** The fonts most like the old letters of a line, once asked for. */
   matches: { key: string; fonts: FontMatch[] } | null
   matching: boolean
+  /** Looks saved under a name, and the one last chosen or saved. */
+  presets: Record<string, Look>
+  preset: string
 
   init: (options: Options) => void
   setTheme: (theme: 'dark' | 'light') => void
@@ -153,6 +156,9 @@ interface State {
   setWarp: (key: string, warp: Point[][]) => Promise<void>
   clearWarp: (key: string) => Promise<void>
   matchFonts: (key: string) => Promise<void>
+  applyPreset: (name: string) => void
+  savePreset: (name: string) => Promise<void>
+  deletePreset: (name: string) => Promise<void>
 }
 
 export const useStore = create<State>((set, get) => {
@@ -235,6 +241,8 @@ export const useStore = create<State>((set, get) => {
     brush: 12,
     matches: null,
     matching: false,
+    presets: {},
+    preset: '',
 
     init: (options) =>
       set({
@@ -248,6 +256,7 @@ export const useStore = create<State>((set, get) => {
         },
         reach: options.settings.reach,
         showFound: options.settings.showFound,
+        presets: options.presets ?? {},
       }),
 
     setTheme: (theme) => set({ theme }),
@@ -624,6 +633,40 @@ export const useStore = create<State>((set, get) => {
       if (!item || !item.recipe.warp) return
       const { warp: _warp, ...recipe } = item.recipe
       await remake(key, recipe, 'The letters are no longer bent by hand.')
+    },
+
+    applyPreset: (name) => {
+      const saved = get().presets[name]
+      if (!saved) return
+      const fonts = get().options?.fonts ?? []
+      // A font the preset names but this host lacks leaves the current one in place.
+      const look = { ...FALLBACK_LOOK, ...saved, font: fonts.includes(saved.font) ? saved.font : get().look.font }
+      set({ look, preset: name, status: { text: `The look of “${name}”.`, tone: 'info' } })
+      tellNode()
+    },
+
+    savePreset: async (name) => {
+      const clean = name.trim()
+      if (!clean) return
+      try {
+        const { presets } = await api.presets('save', clean, get().look)
+        set({ presets, preset: clean, status: { text: `The look is saved as “${clean}”.`, tone: 'success' } })
+      } catch (error) {
+        fail(error)
+      }
+    },
+
+    deletePreset: async (name) => {
+      try {
+        const { presets } = await api.presets('delete', name)
+        set((state) => ({
+          presets,
+          preset: state.preset === name ? '' : state.preset,
+          status: { text: `“${name}” is deleted.`, tone: 'info' },
+        }))
+      } catch (error) {
+        fail(error)
+      }
     },
 
     matchFonts: async (key) => {
