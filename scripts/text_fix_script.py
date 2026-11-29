@@ -205,28 +205,66 @@ class TextFixScript(scripts.Script):
                                     elem_id="text_fix_auto_blend_" + self.tab)
                 strength = gr.Slider(label="Denoising strength", minimum=0.05, maximum=0.6, step=0.01, value=0.3,
                                      elem_id="text_fix_auto_strength_" + self.tab)
+            keep = gr.Checkbox(label="Keep the image as generated too (in the gallery, and saved as -before-textfix)",
+                               value=True,
+                               elem_id="text_fix_auto_keep_" + self.tab)
+            gr.HTML("<p style='opacity:.7;font-size:.85em;margin:0'>The text is found by looks alone: now and then "
+                    "a row of hair, an eye or a seam is taken for text and painted over. Keep the image as "
+                    "generated, or check the results.</p>")
             refresh.click(fn=lambda: gr.update(choices=self.looks()), outputs=[look], show_progress=False)
-        return [enabled, lines, look, blend, strength]
+        return [enabled, lines, look, blend, strength, keep]
 
     @staticmethod
     def looks():
         return [EDITOR_LOOK] + sorted(web.load_presets().keys())
 
-    def process(self, p, enabled, lines, look, blend, strength):
+    def postprocess(self, p, processed, enabled=False, lines="", look=None, blend=False, strength=0.3, keep=True):
+        """The images as generated go into the gallery too, after the ones the auto mode
+        changed, so they are there whether or not the host saves images."""
+        kept, self.kept = getattr(self, "kept", []), []
+        first = int(getattr(processed, "index_of_first_image", 0) or 0)  # past the grid, when there is one
+        for image, index in kept:
+            processed.images.append(image)
+            infotexts = getattr(processed, "infotexts", None)
+            if isinstance(infotexts, list):
+                infotexts.append(infotexts[first + index] if first + index < len(infotexts) else "")
+
+    def process(self, p, enabled, lines, look, blend, strength, keep=True):
+        self.kept = []
         if enabled and (lines or "").strip():
             p.extra_generation_params["Text Fix"] = True
             p.extra_generation_params["Text Fix lines"] = " | ".join(line.strip() for line in lines.splitlines())
 
-    def postprocess_image(self, p, pp, enabled, lines, look, blend, strength):
+    @staticmethod
+    def keep_original(p, image):
+        """Save the image as generated, next to the one the auto mode changes, the way the
+        host saves an image before its face restoration."""
+        if not p.save_samples():
+            return
+        index = int(getattr(p, "batch_index", 0) or 0)
+        try:
+            info = processing.create_infotext(p, p.prompts, p.seeds, p.subseeds, index=index,
+                                              all_negative_prompts=p.negative_prompts)
+        except Exception:
+            info = None
+        images.save_image(image, p.outpath_samples, "", p.seeds[index], p.prompts[index],
+                          shared.opts.samples_format, info=info, p=p, suffix="-before-textfix")
+
+    def postprocess_image(self, p, pp, enabled, lines, look, blend, strength, keep=True):
         """The auto mode: every image of the generation gets the list of replacements, before
         it is saved, and the model pass over the new letters when asked."""
         if not enabled or not (lines or "").strip():
             return
         try:
-            rgb, done = web.auto_replace(np.asarray(pp.image.convert("RGB")), lines, web.look_named(look))
+            original = pp.image
+            rgb, done = web.auto_replace(np.asarray(original.convert("RGB")), lines, web.look_named(look))
             if not done:
                 print("[Text Fix] no text found to replace on this image")
                 return
+            if keep:
+                self.keep_original(p, original)
+                index = int(getattr(p, "batch_index", 0) or 0) + int(getattr(p, "iteration", 0) or 0) * p.batch_size
+                self.kept = getattr(self, "kept", []) + [(original, index)]
             image = Image.fromarray(rgb)
             if blend:
                 model = dict(web.load_settings()["model"], strength=float(strength),
