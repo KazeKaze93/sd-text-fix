@@ -20,13 +20,33 @@ from .text_fix import Look, blend_mask, erase, find_all, list_fonts, locate, par
 AUTO = "auto"
 
 
-def read_layout(layout):
-    """The editor's selections from the node's hidden widget: [{"recipe": ..., "text": ...}]."""
+def _layout_data(layout):
     try:
         data = json.loads(layout) if layout else {}
     except (TypeError, ValueError):
         data = {}
-    return web.clean_items(data.get("items") if isinstance(data, dict) else None)
+    return data if isinstance(data, dict) else {}
+
+
+def read_layout(layout):
+    """The editor's selections from the node's hidden widget: [{"recipe": ..., "text": ...}]."""
+    return web.clean_items(_layout_data(layout).get("items"))
+
+
+# The parts of the look the editor keeps in the layout widget rather than in widgets of their own.
+LAYOUT_LOOK = ("color2", "split", "outline", "outline_color", "shadow", "shadow_color", "shadow_x", "shadow_y",
+               "shadow_blur", "effect", "effect_strength", "relief")
+
+
+def add_layout_look(look, layout):
+    """Outline, shadow, second color, effect and relief, as set in the editor."""
+    given = _layout_data(layout).get("look")
+    if not isinstance(given, dict):
+        return look
+    full = web.make_look(web.clean_look(given))
+    for name in LAYOUT_LOOK:
+        setattr(look, name, getattr(full, name))
+    return look
 
 
 class TextFix(object):
@@ -79,6 +99,7 @@ class TextFix(object):
                     color=None if color.strip().lower() in ("", AUTO) else parse_color(color),
                     size=size, fill=spread, weight=None if match_stroke else weight, uneven=unevenness,
                     shading=shading, opacity=opacity, soften=soften, seed=seed, shift_x=shift_x, shift_y=shift_y)
+        look = add_layout_look(look, layout)
         items = read_layout(layout)
         lines = text.split("\n")
         frames, masks, views = [], [], []

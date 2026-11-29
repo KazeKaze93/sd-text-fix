@@ -31,6 +31,57 @@ type Gesture =
   | { kind: 'pan'; x: number; y: number; view: View; moved: boolean; button: number }
   | { kind: 'handle'; key: string; grip: Grip; start: Point; draft: Draft }
   | { kind: 'brush'; key: string; points: Point[] }
+  | { kind: 'path'; key: string; points: Point[] }
+  | { kind: 'warp'; key: string; row: number; col: number; start: Point; moves: Point[][] }
+
+const WARP_ROWS = 3
+const WARP_COLS = 4
+
+function noMoves(): Point[][] {
+  return Array.from({ length: WARP_ROWS }, () => Array.from({ length: WARP_COLS }, () => [0, 0] as Point))
+}
+
+/** The hand warp of a line: where its grid points stand now, and the lines between them. */
+function WarpGrid({
+  grid,
+  moves,
+  scale,
+  onGrab,
+}: {
+  grid: Point[][]
+  moves: Point[][]
+  scale: number
+  onGrab: (row: number, col: number, event: React.PointerEvent) => void
+}) {
+  const at = grid.map((row, r) => row.map(([x, y], c) => [x + moves[r][c][0], y + moves[r][c][1]] as Point))
+  const stroke = 1.2 / scale
+  const radius = HANDLE / scale
+  const columns = at[0].map((_, c) => at.map((row) => row[c]))
+  return (
+    <g>
+      {[...at, ...columns].map((line, i) => (
+        <polyline key={i} points={points(line)} fill="none" stroke="white" strokeWidth={stroke} opacity={0.8} />
+      ))}
+      {at.map((row, r) =>
+        row.map(([x, y], c) => (
+          <circle
+            key={`${r}-${c}`}
+            cx={x}
+            cy={y}
+            r={radius}
+            fill="hsl(var(--chosen))"
+            stroke="white"
+            strokeWidth={stroke * 1.5}
+            className="cursor-move"
+            onPointerDown={(event) => onGrab(r, c, event)}
+          >
+            <title>Drag to bend the letters here</title>
+          </circle>
+        )),
+      )}
+    </g>
+  )
+}
 
 function points(outline: Point[]) {
   return outline.map(([x, y]) => `${x},${y}`).join(' ')
@@ -204,6 +255,8 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const setActive = useStore((state) => state.setActive)
   const setShape = useStore((state) => state.setShape)
   const addStroke = useStore((state) => state.addStroke)
+  const setPath = useStore((state) => state.setPath)
+  const setWarp = useStore((state) => state.setWarp)
   const setStatus = useStore((state) => state.setStatus)
 
   const box = useRef<HTMLDivElement>(null)
@@ -212,6 +265,8 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const gesture = useRef<Gesture | null>(null)
   const [draft, setDraft] = useState<{ key: string; draft: Draft } | null>(null)
   const [painting, setPainting] = useState<Stroke | null>(null)
+  const [drawing, setDrawing] = useState<Point[] | null>(null)
+  const [warping, setWarping] = useState<{ key: string; moves: Point[][] } | null>(null)
   const [pointer, setPointer] = useState<Point | null>(null)
   const [hover, setHover] = useState<number | null>(null)
 
@@ -263,9 +318,35 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
     setDraft({ key: activeItem.key, draft: start })
   }
 
+  const grabWarp = (row: number, col: number, event: React.PointerEvent) => {
+    if (!activeItem || event.button !== 0) return
+    event.stopPropagation()
+    box.current?.setPointerCapture(event.pointerId)
+    const moves = activeItem.recipe.warp ?? noMoves()
+    gesture.current = { kind: 'warp', key: activeItem.key, row, col, start: imagePoint(event), moves }
+    setWarping({ key: activeItem.key, moves })
+  }
+
+  const warpedBy = (now: Extract<Gesture, { kind: 'warp' }>, point: Point): Point[][] =>
+    now.moves.map((row, r) =>
+      row.map((move, c) =>
+        r === now.row && c === now.col ? ([move[0] + point[0] - now.start[0], move[1] + point[1] - now.start[1]] as Point) : move,
+      ),
+    )
+
   const onPointerDown = (event: React.PointerEvent) => {
     if (!session) return
     box.current?.setPointerCapture(event.pointerId)
+    if (mode === 'path' && event.button === 0) {
+      if (!activeItem) {
+        setStatus('Pick a line first: the path is where its new text goes.', 'warning')
+        return
+      }
+      const first = imagePoint(event)
+      gesture.current = { kind: 'path', key: activeItem.key, points: [first] }
+      setDrawing([first])
+      return
+    }
     if (mode === 'brush' && event.button === 0) {
       if (!activeItem) {
         setStatus('Pick a line first: the brush adds to what is erased with it.', 'warning')
@@ -296,6 +377,18 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
       setPainting({ points: [...now.points], radius: brush / current.scale })
       return
     }
+    if (now.kind === 'path') {
+      const point = imagePoint(event)
+      const last = now.points[now.points.length - 1]
+      if (Math.hypot(point[0] - last[0], point[1] - last[1]) * current.scale < 4) return
+      now.points.push(point)
+      setDrawing([...now.points])
+      return
+    }
+    if (now.kind === 'warp') {
+      setWarping({ key: now.key, moves: warpedBy(now, imagePoint(event)) })
+      return
+    }
     const dx = event.clientX - now.x
     const dy = event.clientY - now.y
     if (!now.moved && Math.hypot(dx, dy) < DRAG) return
@@ -323,6 +416,20 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
         radius: Math.round((brush / current.scale) * 10) / 10,
       }
       void addStroke(done.key, stroke).finally(() => setPainting(null))
+      return
+    }
+    if (done.kind === 'path') {
+      if (done.points.length < 2) {
+        setDrawing(null)
+        setStatus('Drag along where the new text should go, from where it starts to where it ends.', 'info')
+        return
+      }
+      void setPath(done.key, done.points).finally(() => setDrawing(null))
+      return
+    }
+    if (done.kind === 'warp') {
+      const moves = warpedBy(done, imagePoint(event))
+      void setWarp(done.key, moves).finally(() => setWarping(null))
       return
     }
     if (done.moved || done.button !== 0) return
@@ -366,6 +473,13 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
   const stroke = 2 / current.scale
   const label = 14 / current.scale
   const brushing = mode === 'brush'
+  const drawingPath = mode === 'path'
+  const bending = mode === 'warp'
+  const warpMoves = activeItem
+    ? warping && warping.key === activeItem.key
+      ? warping.moves
+      : (activeItem.recipe.warp ?? noMoves())
+    : null
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-canvas">
@@ -373,7 +487,7 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
         ref={box}
         className={cn(
           'relative min-h-0 flex-1 touch-none overflow-hidden',
-          picking ? 'cursor-progress' : brushing ? 'cursor-none' : 'cursor-crosshair',
+          picking ? 'cursor-progress' : brushing ? 'cursor-none' : drawingPath ? 'cursor-cell' : 'cursor-crosshair',
         )}
         onWheel={onWheel}
         onPointerDown={onPointerDown}
@@ -452,7 +566,31 @@ export function Canvas({ onOpenFile }: { onOpenFile: () => void }) {
               )
             })}
             {painting && <StrokeLine stroke={painting} opacity={0.55} />}
-            {activeItem && !brushing && (
+            {activeItem?.recipe.path && !drawing && (
+              <polyline
+                points={points(activeItem.recipe.path)}
+                fill="none"
+                stroke="hsl(var(--chosen))"
+                strokeWidth={stroke}
+                strokeDasharray={`${4 / current.scale} ${4 / current.scale}`}
+                pointerEvents="none"
+              />
+            )}
+            {drawing && (
+              <polyline
+                points={points(drawing)}
+                fill="none"
+                stroke="hsl(var(--chosen))"
+                strokeWidth={stroke * 1.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                pointerEvents="none"
+              />
+            )}
+            {activeItem && bending && activeItem.shape.grid && warpMoves && (
+              <WarpGrid grid={activeItem.shape.grid} moves={warpMoves} scale={current.scale} onGrab={grabWarp} />
+            )}
+            {activeItem && !brushing && !drawingPath && !bending && !activeItem.shape.path && (
               <Handles
                 draft={draft && draft.key === activeItem.key ? draft.draft : { corners: activeItem.shape.corners, bend: activeItem.shape.bend }}
                 scale={current.scale}

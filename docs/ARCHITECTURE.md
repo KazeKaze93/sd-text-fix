@@ -19,7 +19,7 @@ The editor is a page served by the extension at `/text_fix/ui` and shown in an i
 
 The server keeps each image open in the editor as a `Session`: the image, the lines found on it, the selections worked out so far, the last result, and the images `Use as the image` replaced, for `Undo`.
 
-A selection never travels as pixels. The editor holds a recipe for it: one of the found lines (`{"found": 2}`), a click (`{"at": [x, y], "reach": 0.3}`) or several lines taken as one block (`{"join": [recipe, ...]}`); then the clicks that extended it (`"extend"`), the place for the new text set with the handles (`"shape": {"corners", "bend"}`) and the brush strokes (`"paint"`). A selection keeps the height and the area of its old letters apart from the place for the new text (`letters_height`, `letters_area`): erasing goes by the letters, writing by the place. The server turns a recipe into a `Selection` of its image and keeps the answer, so asking again is cheap. On the same image a recipe means the same thing every time; that is what lets a ComfyUI node keep its selections as a few bytes of JSON in a widget and work them out again on the next run.
+A selection never travels as pixels. The editor holds a recipe for it: one of the found lines (`{"found": 2}`), a click (`{"at": [x, y], "reach": 0.3}`) or several lines taken as one block (`{"join": [recipe, ...]}`); then the clicks that extended it (`"extend"`), the place for the new text set with the handles (`"shape": {"corners", "bend"}`), the brush strokes (`"paint"`), a path drawn for the new text (`"path"`, which makes a `PathSelection`) and a hand warp (`"warp"`: 3 x 4 moves in pixels). A selection keeps the height and the area of its old letters apart from the place for the new text (`letters_height`, `letters_area`): erasing goes by the letters, writing by the place. The server turns a recipe into a `Selection` of its image and keeps the answer, so asking again is cheap. On the same image a recipe means the same thing every time; that is what lets a ComfyUI node keep its selections as a few bytes of JSON in a widget and work them out again on the next run.
 
 The preview is the core's `replace` run on the server for every change, a moment after the last one; it takes tens of milliseconds. The model pass is the host's (`Host.blend`): img2img inpainting in the A1111 family, the workflow's own nodes in ComfyUI.
 
@@ -57,7 +57,15 @@ The letters, their soft edges and their shaded parts make a hole. It is filled f
 
 The text is drawn flat, four times larger than needed, capitals as tall as the old letters. Its strokes are thickened or thinned to match the old ones; it is spread towards the old width or squeezed into it. Then every pixel near the text looks up its value in that flat tile through the selection's edges, which bends the text into place. The ink is the old color plus the light of the surface under it.
 
-### 9. The model pass
+Along a path (`PathSelection`, `_path_coords`), the place in the tile is the distance along the path to the nearest point on it, and the distance from it. A hand warp and `relief` (`_displace`) then move those places: the warp's grid of moves is spread over the text, the relief takes a displacement map from the surface's brightness, and each pixel looks up where it was moved from.
+
+The look is laid on in order: the shadow of the letters and their outline (`warpAffine` of the shape, blurred), the outline (the letters dilated), then the letters. A second color splits each line at its middle by where the pixel sits in its line. Materials (`_effect_shape`, `_effect_color`) change the coverage (a stencil's bridges and wear) or the colors (embroidery's stitches, neon's core and glow, engraving's shaded cut).
+
+### 9. Font matching (`match_fonts`)
+
+The old letters are sampled into a straight line 64 pixels high, taking out the slant and bend. From it come five numbers: stroke thickness, the ratio of thick to thin strokes, letter width, how much of its box a letter fills, and slant. The same numbers are measured once on each font's `HAMBURGEFONSTIV`, and the fonts are ranked by a weighted distance.
+
+### 10. The model pass
 
 Not part of the core. The A1111-family script runs img2img inpainting over `blend_mask(selection)` at a low strength. The ComfyUI node returns the mask and leaves the pass to the workflow.
 

@@ -31,12 +31,14 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 ## The look of the text
 
-- [ ] Font matching: pick the font in the list that is closest to the old letters.
-- [ ] Outline and shadow of the letters, as on patches and signs.
-- [ ] Gradients and two colors, when the old text had them.
-- [ ] Material effects: embroidery, a worn stencil, neon, engraving.
-- [ ] Text along any curve, drawn with one stroke.
-- [ ] Text laid over relief: letters that wrap over a rounded, uneven surface (a ball, a mug, a bent sleeve, body paint), bent and foreshortened by its shape rather than by one curve. A warp grid to fit by hand, and the shape guessed from the surface's light and shadow.
+- [x] Font matching: the fonts in the list closest to the old letters, by the shapes of the letters.
+- [x] Outline and shadow of the letters, as on patches and signs.
+- [x] Gradients and two colors.
+- [ ] Two colors taken from the old letters by themselves, when they had them.
+- [x] Material effects: embroidery, a worn stencil, neon, engraving.
+- [x] Text along any curve, drawn with one stroke.
+- [x] Text laid over relief: a warp grid to fit by hand, and the folds guessed from the surface's light and shadow.
+- [ ] Relief beyond a displacement map: letters foreshortened by the shape of a ball, a mug or a body, from a depth estimate.
 - [x] Line breaks inside one selection.
 - [x] Erase only, with no new text.
 

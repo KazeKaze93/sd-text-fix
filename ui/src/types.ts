@@ -14,7 +14,27 @@ export interface Look {
   soften: number
   shiftX: number
   shiftY: number
+  /** A second color for the lower part of each line. */
+  twoColors: boolean
+  color2: string
+  /** 0: the two colors meet at a sharp edge; 1: one runs into the other. */
+  split: number
+  /** Width of the outline, in letter heights; 0 for none. */
+  outline: number
+  outlineColor: string
+  /** How dark the cast shadow is; 0 for none. */
+  shadow: number
+  shadowColor: string
+  shadowX: number
+  shadowY: number
+  shadowBlur: number
+  effect: Effect
+  effectStrength: number
+  /** How much the letters follow the folds of the surface. */
+  relief: number
 }
+
+export type Effect = 'none' | 'embroidery' | 'stencil' | 'neon' | 'engraving'
 
 /** The settings of the model pass that are kept between sessions. */
 export interface Model {
@@ -41,6 +61,10 @@ export interface Recipe {
   shape?: { corners: Point[]; bend: number }
   /** Brush strokes: more to erase with the letters. */
   paint?: Stroke[]
+  /** The new text written along this line, drawn by hand, instead of where the old text was. */
+  path?: Point[]
+  /** The new letters bent by hand: 3 rows x 4 columns of moves, in pixels. */
+  warp?: Point[][]
 }
 
 export interface Stroke {
@@ -58,6 +82,15 @@ export interface Shape {
   color: string
   width: number
   height: number
+  /** The new text follows a path drawn by hand: the corner handles do not apply. */
+  path?: boolean
+  /** Where the points of the hand warp stand before they are moved: 3 rows x 4 columns. */
+  grid?: Point[][]
+}
+
+export interface FontMatch {
+  name: string
+  distance: number
 }
 
 /** One selected line and what it should say. */
@@ -98,7 +131,7 @@ export interface Options {
   defaults: { look: Look; model: Model }
 }
 
-export type Mode = 'new' | 'add' | 'extend' | 'brush'
+export type Mode = 'new' | 'add' | 'extend' | 'brush' | 'path' | 'warp'
 
 export interface Status {
   text: string

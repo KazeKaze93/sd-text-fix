@@ -1,10 +1,31 @@
-import { Brush, Eye, EyeOff, FolderOpen, Images, MousePointerClick, Plus, Save, ScanSearch, Spline, Undo2, Wand2, X } from 'lucide-react'
+import {
+  Brush,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Grid3x3,
+  Images,
+  MousePointerClick,
+  PenTool,
+  Plus,
+  Save,
+  ScanSearch,
+  Spline,
+  Undo2,
+  Wand2,
+  X,
+} from 'lucide-react'
 
 import { inFrame, tellHost } from '@/bridge'
 import { useStore } from '@/store'
 import { Button } from '@/components/ui/button'
 import { Slider, ToggleGroup, Tooltip } from '@/components/ui/controls'
 import { cn } from '@/lib/utils'
+
+/** A label that a narrow window leaves out: the icon and its tooltip stay. */
+function Wide({ children }: { children: React.ReactNode }) {
+  return <span className="hidden xl:inline">{children}</span>
+}
 
 /** The tools for picking text, and what is done with the result. */
 export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
@@ -40,23 +61,33 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
           value={mode}
           onValueChange={setMode}
           items={[
-            { value: 'new', label: <><MousePointerClick /> Select</>, hint: 'A click selects one line, and only it' },
-            { value: 'add', label: <><Plus /> Add a line</>, hint: 'A click adds one more line, with a number of its own' },
+            { value: 'new', label: <><MousePointerClick /> <Wide>Select</Wide></>, hint: 'A click selects one line, and only it' },
+            { value: 'add', label: <><Plus /> <Wide>Add a line</Wide></>, hint: 'A click adds one more line, with a number of its own' },
             {
               value: 'extend',
-              label: <><Spline /> Extend</>,
+              label: <><Spline /> <Wide>Extend</Wide></>,
               hint: 'A click joins a missed letter or a second word to the active line',
             },
             {
               value: 'brush',
-              label: <><Brush /> Brush</>,
+              label: <><Brush /> <Wide>Brush</Wide></>,
               hint: 'Paint over what has to go together with the letters of the active line',
+            },
+            {
+              value: 'path',
+              label: <><PenTool /> <Wide>Path</Wide></>,
+              hint: 'Drag a line for the new text of the active line to follow, from its start to its end',
+            },
+            {
+              value: 'warp',
+              label: <><Grid3x3 /> <Wide>Warp</Wide></>,
+              hint: 'Drag the points of a grid to bend the new letters of the active line, as over a bump or a fold',
             },
           ]}
         />
         <Tooltip content="Look for text over the whole image again">
           <Button variant="ghost" size="sm" onClick={() => void findAgain()}>
-            <ScanSearch /> Find text
+            <ScanSearch /> <Wide>Find text</Wide>
           </Button>
         </Tooltip>
         <Tooltip content={showFound ? 'Hide what the search found' : 'Show what the search found'}>
@@ -95,7 +126,7 @@ export function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
             </Tooltip>
             <Tooltip content="Go back to the image before the last “Use as the image”">
               <Button variant="ghost" size="sm" disabled={!session?.history} onClick={() => void undo()}>
-                <Undo2 /> Undo
+                <Undo2 /> <Wide>Undo</Wide>
               </Button>
             </Tooltip>
             <Tooltip content="The result becomes the image, to go on with the next text">

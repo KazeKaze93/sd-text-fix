@@ -2,6 +2,7 @@
 
 All functions take and return RGB uint8 arrays. Nothing here knows about the host.
 """
+import copy
 from typing import List, Optional, Sequence, Tuple
 
 import cv2
@@ -166,6 +167,83 @@ def paint(selection, strokes):
             cv2.circle(mask, (int(point[0]), int(point[1])), size, 1, -1)
     return Selection(mask > 0, selection.quad, selection.color, selection.along, selection.down, selection.start,
                      selection.top, selection.bottom).carry(selection)
+
+
+class PathSelection(Selection):
+    """The same letters to erase, with the new text written along a path drawn by hand: a
+    polyline through the middle of the new letters, from where the text starts to where it
+    ends. The letters keep the old ones' height."""
+
+    def __init__(self, selection, path, tall):
+        ends = path[-1] - path[0]
+        span = float(np.linalg.norm(ends))
+        along = ends / span if span > 1e-6 else np.array([1.0, 0.0])
+        down = np.array([-along[1], along[0]])
+        start = float(path[0] @ along)
+        middle = float(np.median(path @ down))
+        top, bottom = middle - tall / 2.0, middle + tall / 2.0
+        quad = np.array([along * start + down * top, along * (start + span) + down * top,
+                         along * (start + span) + down * bottom, along * start + down * bottom])
+        Selection.__init__(self, selection.mask, quad, selection.color, along, down, start,
+                           np.array([top]), np.array([bottom]))
+        self.carry(selection)
+        self.path = path
+        self.tall = float(tall)
+        self.length = float(np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1)))
+
+    def width(self):
+        return self.length
+
+    def height(self):
+        return self.tall
+
+    def outline_points(self, steps=24):
+        """The path widened to the letters' height on both sides."""
+        pick = np.linspace(0, len(self.path) - 1, min(len(self.path), max(steps, 2))).round().astype(int)
+        points = self.path[pick]
+        ahead = np.gradient(points, axis=0)
+        ahead /= np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-6)
+        side = np.stack([-ahead[:, 1], ahead[:, 0]], axis=1) * (self.tall / 2.0)
+        return np.concatenate([points - side, (points + side)[::-1]])
+
+
+def follow_path(selection, points):
+    # type: (Selection, Sequence[Sequence[float]]) -> Selection
+    """Write the new text along a path drawn by hand instead of where the old text was."""
+    path = np.asarray(points, np.float64).reshape(-1, 2)
+    if len(path) < 2:
+        return selection
+    tall = selection.letters_height()
+    # Even steps along the path, then smoothed, so that a shaky hand does not shake the letters.
+    lengths = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+    if lengths[-1] < max(4.0, tall):
+        return selection
+    step = max(1.5, tall / 8.0)
+    at = np.linspace(0.0, lengths[-1], max(2, int(lengths[-1] / step) + 1))
+    even = np.stack([np.interp(at, lengths, path[:, 0]), np.interp(at, lengths, path[:, 1])], axis=1)
+    if len(even) > 4:
+        width = 5
+        padded = np.concatenate([np.repeat(even[:1], width // 2, 0), even, np.repeat(even[-1:], width // 2, 0)])
+        kernel = np.ones(width) / width
+        smooth = np.stack([np.convolve(padded[:, k], kernel, mode="valid") for k in range(2)], axis=1)
+        smooth[0], smooth[-1] = even[0], even[-1]
+        even = smooth
+    return PathSelection(selection, even, tall)
+
+
+def warp(selection, grid):
+    # type: (Selection, Sequence) -> Selection
+    """Bend the new letters by hand: a grid of moves (rows x columns of (dx, dy) in pixels)
+    spread evenly over the text, the first row along its top and the last along its bottom.
+    Between the grid points the moves blend smoothly."""
+    moves = np.asarray(grid, np.float64)
+    if moves.ndim != 3 or moves.shape[0] < 2 or moves.shape[1] < 2 or moves.shape[2] != 2:
+        return selection
+    if not np.abs(moves).any():
+        return selection
+    out = copy.copy(selection)
+    out.warp = moves
+    return out
 
 
 def _passes(gray, side):
@@ -595,11 +673,27 @@ class Look(object):
     opacity    0..1
     soften     blur of the letters' edges, in pixels
     shift_x, shift_y   a nudge, in letter heights
-    seed       picks the unevenness
+    seed       picks the unevenness, and the wear of a stencil
+    color2     (r, g, b) for the lower part of each line, or None for one color
+    split      0..1: 0 parts the two colors with a sharp edge at the middle, 1 runs one into
+               the other over the whole height
+    outline    width of an outline around the letters, in letter heights; 0 for none
+    outline_color   (r, g, b)
+    shadow     0..1: how dark a shadow the letters cast; 0 for none
+    shadow_color    (r, g, b)
+    shadow_x, shadow_y   where the shadow falls, in letter heights
+    shadow_blur     in letter heights
+    effect     "none", "embroidery", "stencil", "neon" or "engraving"
+    effect_strength 0..1
+    relief     0..1: how much the letters follow the folds and bumps of the surface, as its
+               light and shadow show them
     """
 
     def __init__(self, font_path=None, color=None, size=1.0, fill=0.6, weight=None, uneven=0.0,
-                 shading=0.6, opacity=1.0, soften=0.7, shift_x=0.0, shift_y=0.0, seed=0):
+                 shading=0.6, opacity=1.0, soften=0.7, shift_x=0.0, shift_y=0.0, seed=0,
+                 color2=None, split=1.0, outline=0.0, outline_color=(0, 0, 0), shadow=0.0,
+                 shadow_color=(0, 0, 0), shadow_x=0.06, shadow_y=0.08, shadow_blur=0.04,
+                 effect="none", effect_strength=1.0, relief=0.0):
         self.font_path = font_path
         self.color = color
         self.size = size
@@ -612,6 +706,21 @@ class Look(object):
         self.shift_x = shift_x
         self.shift_y = shift_y
         self.seed = seed
+        self.color2 = color2
+        self.split = split
+        self.outline = outline
+        self.outline_color = outline_color
+        self.shadow = shadow
+        self.shadow_color = shadow_color
+        self.shadow_x = shadow_x
+        self.shadow_y = shadow_y
+        self.shadow_blur = shadow_blur
+        self.effect = effect if effect in EFFECTS else "none"
+        self.effect_strength = effect_strength
+        self.relief = relief
+
+
+EFFECTS = ("none", "embroidery", "stencil", "neon", "engraving")
 
 
 DRAWN = 4   # the text is drawn this many times larger than it ends up: smooth edges
@@ -782,7 +891,20 @@ def write(rgb, selection, text, look=None):
 
     # For every pixel near the text: where in the flat tile it takes its value from.
     size = max(0.2, float(look.size))
-    reach = tall * (ROOM * size + abs(look.shift_y) + abs(look.shift_x) + max(0.0, size - 1.0)) + 3
+    count = len(lines)
+    line_px = tall * size / (count + (count - 1) * LEADING)  # a capital's height, as drawn
+    extra = 0.0  # how far an outline or a shadow reaches past the letters, in line heights
+    if look.outline > 0:
+        extra += look.outline
+    if look.shadow > 0:
+        extra += max(abs(look.shadow_x), abs(look.shadow_y)) + 3 * look.shadow_blur
+    if look.effect == "neon":
+        extra += 1.0
+    warp = getattr(selection, "warp", None)
+    moved = float(np.abs(warp).max()) if warp is not None else 0.0
+    moved += RELIEF * max(0.0, float(look.relief)) * line_px
+    reach = (tall * (ROOM * size + abs(look.shift_y) + abs(look.shift_x) + max(0.0, size - 1.0))
+             + extra * line_px + moved + 3)
     outline = selection.outline_points()
     x0, y0 = np.floor(outline.min(axis=0) - reach).astype(int)
     x1, y1 = np.ceil(outline.max(axis=0) + reach).astype(int) + 1
@@ -791,26 +913,49 @@ def write(rgb, selection, text, look=None):
     if x1 <= x0 or y1 <= y0:
         return rgb
     xs, ys = np.meshgrid(np.arange(x0, x1, dtype=np.float64) + 0.5, np.arange(y0, y1, dtype=np.float64) + 0.5)
-    a = xs * selection.along[0] + ys * selection.along[1] - selection.start
-    d = xs * selection.down[0] + ys * selection.down[1]
-    inside = np.clip(a, 0.0, wide)  # beyond the ends the edges go on straight, not as the fit says
-    upper = np.polyval(selection.top, inside)
-    lower = np.polyval(selection.bottom, inside)
-    v = (d - upper) / np.maximum(lower - upper, 1.0) * tall
+    if getattr(selection, "path", None) is not None:
+        a, v = _path_coords(selection.path, xs, ys)
+        v = v + tall / 2.0  # the path runs through the middle of the letters
+    else:
+        a = xs * selection.along[0] + ys * selection.along[1] - selection.start
+        d = xs * selection.down[0] + ys * selection.down[1]
+        inside = np.clip(a, 0.0, wide)  # beyond the ends the edges go on straight, not as the fit says
+        upper = np.polyval(selection.top, inside)
+        lower = np.polyval(selection.bottom, inside)
+        v = (d - upper) / np.maximum(lower - upper, 1.0) * tall
+    if moved > 0:
+        a, v = _displace(a, v, warp, look.relief, rgb[y0:y1, x0:x1], wide, tall, line_px)
     # Size and nudge: around the middle of the text.
     a = (a - wide / 2.0 - look.shift_x * tall) / size + wide / 2.0
     v = (v - tall / 2.0 - look.shift_y * tall) / size + tall / 2.0 + ROOM * tall
     alpha = cv2.remap(tile, (a * KEPT - 0.5).astype(np.float32), (v * KEPT - 0.5).astype(np.float32),
                       cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     alpha = alpha.astype(np.float32) / 255.0
-    if look.soften > 0:
-        alpha = cv2.GaussianBlur(alpha, (0, 0), float(look.soften))
     if not alpha.any():
         return rgb
+    # Where each pixel sits within its line, 0 at the top of the capitals and 1 at the baseline.
+    line_tall = tall / (count + (count - 1) * LEADING)
+    row = v - ROOM * tall
+    index = np.clip(np.floor(row / (line_tall * (1 + LEADING))), 0, count - 1)
+    within = (row - index * line_tall * (1 + LEADING)) / line_tall
 
     under = rgb[y0:y1, x0:x1].astype(np.float32)
+    rng = np.random.RandomState((look.seed * 7919 + 17) % (2 ** 31))
+    strength = min(1.0, max(0.0, float(look.effect_strength)))
+    alpha = _effect_shape(alpha, look.effect, strength, line_px, within, rng)
+    raw = alpha
+    if look.soften > 0:
+        alpha = cv2.GaussianBlur(alpha, (0, 0), float(look.soften))
+
+    first = np.array(look.color if look.color is not None else selection.color, np.float32)
     ink = np.empty_like(under)
-    ink[:] = np.array(look.color if look.color is not None else selection.color, np.float32)
+    ink[:] = first
+    if look.color2 is not None:
+        # The second color from the middle of the line down: a sharp edge, or a gradient.
+        width = max(0.02, float(look.split))
+        part = np.clip((within - 0.5) / width + 0.5, 0.0, 1.0)[..., None]
+        ink = ink + (np.array(look.color2, np.float32) - first) * part
+    light = None
     if look.shading > 0:
         # Paint on a surface is lit as the surface is: where the cloth under a letter is
         # brighter or darker than under the text as a whole, so is the letter.
@@ -818,11 +963,270 @@ def write(rgb, selection, text, look=None):
                                  max(1.0, 0.06 * tall))
         covered = alpha > 0.5
         level = float(np.median(light[covered])) if covered.any() else float(light.mean())
-        ink += ((light - level) * 0.8 * look.shading)[..., None]
-    alpha = (alpha * min(1.0, max(0.0, look.opacity)))[..., None]
-    out = rgb.copy()
-    out[y0:y1, x0:x1] = np.clip(under * (1.0 - alpha) + ink * alpha, 0, 255)
-    return out
+        light = (light - level) * 0.8 * look.shading
+        if look.effect == "neon":
+            light = light * (1.0 - strength)  # a tube gives off light, it is not lit by the wall
+        ink += light[..., None]
+
+    opacity = min(1.0, max(0.0, look.opacity))
+    out = under
+    shape = raw
+    rim = None
+    if look.outline > 0:
+        radius = max(1, int(round(look.outline * line_px)))
+        rim = cv2.dilate(raw, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)))
+        if look.soften > 0:
+            rim = cv2.GaussianBlur(rim, (0, 0), float(look.soften))
+        shape = np.maximum(shape, rim)
+    if look.shadow > 0:
+        moved = cv2.warpAffine(shape, np.float32([[1, 0, look.shadow_x * line_px], [0, 1, look.shadow_y * line_px]]),
+                               (shape.shape[1], shape.shape[0]), flags=cv2.INTER_LINEAR, borderValue=0)
+        blur = look.shadow_blur * line_px
+        if blur > 0.3:
+            moved = cv2.GaussianBlur(moved, (0, 0), blur)
+        cast = (moved * min(1.0, look.shadow) * opacity)[..., None]
+        out = out * (1.0 - cast) + np.array(look.shadow_color, np.float32) * cast
+    if rim is not None:
+        edge = np.empty_like(under)
+        edge[:] = np.array(look.outline_color, np.float32)
+        if light is not None:
+            edge += light[..., None]
+        cover = (rim * opacity)[..., None]
+        out = out * (1.0 - cover) + edge * cover
+    ink, out = _effect_color(ink, out, under, alpha, raw, look.effect, strength, line_px, a, v, first)
+    cover = (alpha * opacity)[..., None]
+    out = out * (1.0 - cover) + ink * cover
+    result = rgb.copy()
+    result[y0:y1, x0:x1] = np.clip(out, 0, 255)
+    return result
+
+
+RELIEF = 0.35  # how far the folds of a surface move the letters at relief 1, in line heights
+
+
+def _path_coords(path, xs, ys):
+    """For each pixel: how far along the path its nearest point lies, and how far the pixel is
+    from the path, positive on the right of the way the path runs. Past the ends the path
+    goes on straight."""
+    best = np.full(xs.shape, np.inf)
+    along = np.zeros(xs.shape)
+    across = np.zeros(xs.shape)
+    done = 0.0
+    last = len(path) - 2
+    for i in range(len(path) - 1):
+        (ax, ay), (bx, by) = path[i], path[i + 1]
+        dx, dy = bx - ax, by - ay
+        length = float(np.hypot(dx, dy))
+        if length < 1e-6:
+            continue
+        t = ((xs - ax) * dx + (ys - ay) * dy) / (length * length)
+        low = -np.inf if i == 0 else 0.0
+        high = np.inf if i == last else 1.0
+        t = np.clip(t, low, high)
+        px, py = ax + t * dx, ay + t * dy
+        far = (xs - px) ** 2 + (ys - py) ** 2
+        closer = far < best
+        best = np.where(closer, far, best)
+        along = np.where(closer, done + t * length, along)
+        across = np.where(closer, ((xs - px) * -dy + (ys - py) * dx) / length, across)
+        done += length
+    return along, across
+
+
+def _displace(a, v, warp, relief, under, wide, tall, line_px):
+    """Bend the letters out of their straight place: by a grid of moves set by hand (each
+    grid point an (dx, dy) in pixels, the grid spread over the text), and by the folds of the
+    surface, guessed from its light and shadow. Returns the new place in the tile of every
+    pixel."""
+    shift = np.zeros(a.shape + (2,), np.float32)
+    if warp is not None:
+        grid = np.asarray(warp, np.float32)
+        rows, cols = grid.shape[:2]
+        gx = np.clip(a / max(1.0, wide), 0.0, 1.0) * (cols - 1)
+        gy = np.clip(v / max(1.0, tall), 0.0, 1.0) * (rows - 1)
+        for k in range(2):
+            shift[..., k] = cv2.remap(np.ascontiguousarray(grid[..., k]), gx.astype(np.float32),
+                                      gy.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if relief > 0:
+        # Light falls on a fold's near side and misses the far one: where the surface is
+        # brighter than its surroundings it bulges towards the light, and the letters on it are
+        # carried along, as a displacement map carries them.
+        gray = cv2.cvtColor(under.astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+        fine = cv2.GaussianBlur(gray, (0, 0), max(1.0, 0.25 * line_px))
+        broad = cv2.GaussianBlur(gray, (0, 0), max(2.0, 2.0 * line_px))
+        bump = fine - broad
+        bump /= max(4.0, float(np.percentile(np.abs(bump), 95)))
+        amount = RELIEF * float(relief) * line_px
+        shift[..., 0] += (np.clip(bump, -1.5, 1.5) * amount * 0.5).astype(np.float32)
+        shift[..., 1] += (np.clip(bump, -1.5, 1.5) * amount).astype(np.float32)
+    # The letters land where they are moved to: a pixel takes the place of the point that
+    # was moved onto it.
+    h, w = a.shape
+    px, py = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    forward = [np.ascontiguousarray(shift[..., k]) for k in range(2)]
+    for _ in range(3):  # the move is smooth, so a few rounds find where each pixel came from
+        sx = px - shift[..., 0]
+        sy = py - shift[..., 1]
+        shift = np.stack([cv2.remap(part, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                          for part in forward], axis=-1)
+    mx, my = px - shift[..., 0], py - shift[..., 1]
+    a = cv2.remap(a.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    v = cv2.remap(v.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return a.astype(np.float64), v.astype(np.float64)
+
+
+def _effect_shape(alpha, effect, strength, line_px, within, rng):
+    """The letters' coverage as a material changes it: a stencil's bridges and wear."""
+    if effect != "stencil" or strength <= 0:
+        return alpha
+    # Bridges: a stencil cannot hold the middle of a letter, so a band across it stays bare.
+    gap = 0.05 * strength
+    alpha = alpha * np.clip(np.abs(within - 0.52) / max(gap, 1e-3) * 2.0 - 1.0, 0.0, 1.0)
+    # Wear: patches where the paint did not take, and a little overspray around the letters.
+    grain = max(1.0, 0.08 * line_px)
+    noise = cv2.GaussianBlur(rng.uniform(0, 1, alpha.shape).astype(np.float32), (0, 0), grain)
+    noise = (noise - noise.min()) / max(1e-6, float(noise.max() - noise.min()))
+    worn = np.clip((noise - (1.0 - 0.22 * strength)) * 6.0, 0.0, 1.0)
+    spray = cv2.GaussianBlur(alpha, (0, 0), max(1.0, 0.04 * line_px)) * 0.3 * strength
+    return np.maximum(alpha * (1.0 - worn), spray * (1.0 - worn))
+
+
+def _effect_color(ink, out, under, alpha, raw, effect, strength, line_px, a, v, color):
+    """The colors of the letters, and of what is under them, as a material changes them."""
+    if effect == "none" or strength <= 0:
+        return ink, out
+    if effect == "neon":
+        # A glow on the wall around the tube, and a core that burns nearly white.
+        glow = cv2.GaussianBlur(raw, (0, 0), max(1.0, 0.3 * line_px)) * 0.9 * strength
+        out = out + glow[..., None] * color * (1.0 - out / 255.0)
+        thin = max(1, int(round(0.05 * line_px)))
+        core = cv2.GaussianBlur(cv2.erode(raw, np.ones((2 * thin + 1, 2 * thin + 1), np.uint8)), (0, 0),
+                                max(1.0, 0.03 * line_px))
+        ink = ink + (255.0 - ink) * (0.7 * strength * core)[..., None]
+        return ink, out
+    if effect == "engraving":
+        # Cut into the surface: the letters are the surface itself in shade, with the light
+        # catching the far wall of each cut and missing the near one.
+        depth = cv2.GaussianBlur(raw, (0, 0), max(1.0, 0.04 * line_px))
+        gx = cv2.Sobel(depth, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(depth, cv2.CV_32F, 0, 1, ksize=3)
+        bevel = np.clip(-(gx + gy) * line_px * 0.35, -1.0, 1.0)
+        floor = under * (1.0 - 0.5 * strength) + ink * 0.25 * strength
+        ink = ink * (1.0 - strength) + floor * strength
+        ink = ink + (bevel * 70.0 * strength)[..., None]
+        return ink, out
+    if effect == "embroidery":
+        # Satin stitches run on a slant across each letter; the thread is darker where it
+        # dives into the cloth at the edges, and the letters stand a little off the cloth.
+        period = max(2.0, 0.09 * line_px)
+        thread = 0.5 + 0.5 * np.sin(2 * np.pi * (a * 0.7 + v * 0.7) / (period * 1.0))
+        inside = cv2.distanceTransform((raw > 0.5).astype(np.uint8), cv2.DIST_L2, 3)
+        edge = np.clip(inside / max(1.0, 0.07 * line_px), 0.0, 1.0)
+        tone = (0.7 + 0.42 * thread) * (0.72 + 0.28 * edge)
+        ink = ink * (1.0 - strength + strength * tone[..., None])
+        lift = cv2.warpAffine(raw, np.float32([[1, 0, 0.02 * line_px], [0, 1, 0.03 * line_px]]),
+                              (raw.shape[1], raw.shape[0]), flags=cv2.INTER_LINEAR, borderValue=0)
+        lift = cv2.GaussianBlur(lift, (0, 0), max(1.0, 0.03 * line_px)) * 0.45 * strength
+        out = out * (1.0 - lift[..., None])
+        return ink, out
+    return ink, out
+
+
+FLAT = 64  # height of the letters when they are compared with fonts, in pixels
+SAMPLE = "HAMBURGEFONSTIV"
+
+
+def _flat_letters(selection):
+    """The old letters as a straight line FLAT pixels high: the bend and slant of the line
+    taken out, so that only the shapes of the letters are left."""
+    wide = selection.width()
+    tall = selection.height()
+    if wide < 4 or tall < 4:
+        return None
+    room = 0.15
+    out_w = max(8, int(round(wide / tall * FLAT)))
+    out_h = int(round(FLAT * (1 + 2 * room)))
+    a = (np.arange(out_w, dtype=np.float64) + 0.5) * wide / out_w
+    v = ((np.arange(out_h, dtype=np.float64) + 0.5) / FLAT - room)
+    aa, vv = np.meshgrid(a, v)
+    upper = np.polyval(selection.top, aa)
+    lower = np.polyval(selection.bottom, aa)
+    d = upper + (lower - upper) * vv
+    points = selection.along[None, None, :] * (selection.start + aa)[..., None] + selection.down[None, None, :] * d[..., None]
+    flat = cv2.remap(selection.mask.astype(np.uint8) * 255, points[..., 0].astype(np.float32) - 0.5,
+                     points[..., 1].astype(np.float32) - 0.5, cv2.INTER_LINEAR, borderValue=0)
+    return flat > 127
+
+
+def letter_features(mask):
+    # type: (np.ndarray) -> Optional[np.ndarray]
+    """What sets a typeface apart, measured on letters FLAT pixels high: stroke thickness,
+    how much thick and thin strokes differ, letter width, how much of its box a letter
+    fills, and slant. None when there are too few letters to tell."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
+    widths, fills, slants = [], [], []
+    for i in range(1, count):
+        x, y, w, h, area = stats[i]
+        if h < 0.45 * FLAT or h > 1.6 * FLAT or w > 2.5 * FLAT:
+            continue
+        widths.append(w / float(FLAT))
+        fills.append(area / float(w * h))
+        part = (labels[y:y + h, x:x + w] == i).astype(np.uint8)
+        moments = cv2.moments(part, True)
+        if moments["mu02"] > 0:
+            slants.append(moments["mu11"] / moments["mu02"])
+    if len(widths) < 2:
+        return None
+    depth = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
+    ridge = (depth >= cv2.dilate(depth, np.ones((3, 3), np.uint8)) - 1e-3) & (depth > 1.0)
+    values = depth[ridge]
+    if len(values) < 10:
+        return None
+    stroke = 2.0 * float(np.percentile(values, 75)) / FLAT
+    contrast = float(np.percentile(values, 85)) / max(0.5, float(np.percentile(values, 20)))
+    return np.array([stroke, contrast, float(np.median(widths)), float(np.median(fills)),
+                     float(np.median(slants)) if slants else 0.0])
+
+
+_font_features = {}  # type: dict
+
+
+def font_features(path):
+    # type: (Optional[str]) -> Optional[np.ndarray]
+    if path in _font_features:
+        return _font_features[path]
+    probe = _load_font(path, 200)
+    box = probe.getbbox("H")
+    cap = max(1.0, float(box[3] - box[1]))
+    font = _load_font(path, 200.0 * FLAT / cap)
+    glyphs, _, _, _ = _glyphs(SAMPLE, font, FLAT, Look(), FLAT * 0.12)
+    features = letter_features(glyphs > 127)
+    _font_features[path] = features
+    return features
+
+
+def _distance(old, new):
+    ratio = np.log(np.maximum(new[:3], 1e-3) / np.maximum(old[:3], 1e-3))
+    return float(np.sqrt(1.0 * ratio[0] ** 2 + 1.5 * ratio[1] ** 2 + 3.0 * ratio[2] ** 2
+                         + 6.0 * (new[3] - old[3]) ** 2 + 8.0 * (new[4] - old[4]) ** 2))
+
+
+def match_fonts(selection, fonts):
+    # type: (Selection, dict) -> List[Tuple[str, float]]
+    """The fonts ordered from the one most like the old letters, each with how far it is
+    from them (0 is the same). `fonts` maps names to font files. Empty when the old letters
+    are too few or too blurred to measure."""
+    flat = _flat_letters(selection)
+    old = letter_features(flat) if flat is not None else None
+    if old is None:
+        return []
+    ranked = []
+    for name, path in fonts.items():
+        features = font_features(path)
+        if features is not None:
+            ranked.append((name, _distance(old, features)))
+    ranked.sort(key=lambda pair: pair[1])
+    return ranked
 
 
 def replace(rgb, selection, text, look=None):

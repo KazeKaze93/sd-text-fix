@@ -21,6 +21,8 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 - [Shaping the selection](#shaping-the-selection)
 - [A block of lines](#a-block-of-lines)
 - [Erasing](#erasing)
+- [Along a path, bent by hand](#along-a-path-bent-by-hand)
+- [The look of the letters](#the-look-of-the-letters)
 - [Settings](#settings)
 - [The model pass](#the-model-pass)
 - [ComfyUI](#comfyui)
@@ -40,6 +42,8 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 | **A visual editor** | Opens over the WebUI page or from the ComfyUI node. The new text shows at once and follows every setting, with no model involved. |
 | **Blends it in** | One light inpainting pass over that spot, so the letters take on the texture of the surface. |
 | **Several lines** | Pick any number of texts and give each its own line. |
+| **A look of its own** | Outline, shadow, two colors, and materials: embroidery, a worn stencil, neon, engraving. `Match` finds the fonts most like the old letters. |
+| **Any shape** | Text along a path drawn by hand, bent by a grid, or following the folds of the cloth. |
 | **30 fonts** | 16 bundled, a few system ones, and any you drop into `fonts/`. |
 
 ![The storefront, before and after](docs/images/shop.jpg)
@@ -138,6 +142,25 @@ The lines of a speech bubble or a sign belong together. Select them with `Add a 
 
 What the search left behind (a stray letter, an underline, a mark next to the text) is painted over with the `Brush`: pick the line, switch to `Brush`, set its size and paint. The strokes are erased together with that line's letters. `Strokes` in the line's row removes them; `Esc` leaves the brush.
 
+## Along a path, bent by hand
+
+`Path` writes the new text of the active line along a line you draw: drag from where the text should start to where it should end, in any curve. The old letters are still erased where they were, so the new text can go somewhere else entirely, around a badge or along a ribbon. `Path` in the line's row puts the text back in the old place.
+
+`Warp` shows a grid of points over the new text of the active line: three rows (the top of the letters, their middle, their bottom) and four columns along the line. Drag a point and the letters near it follow, smoothly, as over a bump, a seam or a fold. `Warp` in the line's row undoes it.
+
+`Follow the folds` in `On the surface` does the same by itself: where the cloth is lit it bulges, where it is in shade it sinks, and the letters are carried along as a displacement map carries them.
+
+## The look of the letters
+
+`Match`, beside the font list, measures the old letters of the active line (stroke thickness, how much thick and thin strokes differ, letter width, slant) and lists the five fonts most like them. It is a guess by shape, not a reading of the letters: on 51 test lines in 30 fonts the right font came first in about a third of them and among the five in four of five.
+
+| | |
+|---|---|
+| **Second color** | The lower half of each line in another color, with a sharp edge or a smooth gradient. |
+| **Outline** | Around the letters, in a color of its own, as on patches, stickers and signs. |
+| **Shadow** | Cast by the letters and their outline: direction, softness and darkness. |
+| **Material** | `Embroidery`: satin stitches on a slant, darker where the thread enters the cloth, standing a little off it. `Worn stencil`: bridges across the letters and patches where the paint did not take. `Neon`: a tube with a white-hot core and a glow on the wall. `Engraving`: cut into the surface, with the light catching one wall of each cut. `Strength` turns each one down. |
+
 ## Settings
 
 **Top bar**
@@ -145,6 +168,7 @@ What the search left behind (a stray letter, an underline, a mark next to the te
 | | |
 |---|---|
 | Select, Add a line, Extend, Brush | What a click on the image does: select one line and only it; add one more line; join a missed letter or a second word to the active line; paint over what has to be erased with the active line. |
+| Path, Warp | Draw the line the new text of the active line follows; bend its letters with a grid. |
 | Find text | Looks for text over the whole image again. It also runs by itself when an image arrives. |
 | The eye | Hides the yellow outlines when they are in the way. |
 | Reach | How far from a click the letters are looked for. It grows by itself when the line runs out of it. |
@@ -154,25 +178,42 @@ What the search left behind (a stray letter, an underline, a mark next to the te
 | | |
 |---|---|
 | The fields | One for each selected line, in the font chosen below. A line break starts a new line of text. The swatch shows the color the letters will have. |
-| Erase only, Shape, Strokes, Split | Under each field: erase without writing; undo the hand-set shape; remove the brush strokes; take a block apart. |
+| Erase only, Shape, Strokes, Path, Warp, Split | Under each field: erase without writing; undo the hand-set shape; remove the brush strokes; write in the old place again; undo the hand warp; take a block apart. |
 | Join, Clear | In the header: take all the selected lines as one block; unselect everything. |
 
 **Letters**
 
 | | |
 |---|---|
-| Font | The fonts in `fonts/`, the 16 bundled ones, then a few system fonts. Each is shown in its own face. |
+| Font | The fonts in `fonts/`, the 16 bundled ones, then a few system fonts. Each is shown in its own face. `Match` lists the five most like the old letters. |
 | Color, Old letters' color | On: every line keeps the color its old letters had. Picking a color turns it off. |
+| Second color | The lower part of each line in `Lower color`. `Sharp / smooth`: 0 meets at the middle of the line, 100% runs one color into the other. |
 | Size | 1.00 gives letters as tall as the old ones. |
 | Spread to the old width | A text shorter than the old one is spread towards the old width: first by spacing the letters, then by widening them a little. |
 | Strokes as thick as the old letters' | Thickens or thins the font's strokes to match the old text. Off: `Thinner / bolder` sets it by hand. |
 | Hand-made unevenness | Tilts, shifts and resizes each letter a little, as hand lettering is. The button beside it rolls the dice again. |
+
+**Outline and shadow**
+
+| | |
+|---|---|
+| Outline, Width | The outline's color, and its width in letter heights. 0: no outline. |
+| Shadow, Strength | The shadow's color, and how dark it is. 0: no shadow. |
+| Right, Down, Blur | Where the shadow falls and how soft it is, in letter heights. |
+
+**Material**
+
+| | |
+|---|---|
+| The letters are | `Paint`, `Embroidery`, `Worn stencil`, `Neon` or `Engraving`. |
+| Strength | How much of the material shows. |
 
 **On the surface**
 
 | | |
 |---|---|
 | Light and shadow of the surface | Where the surface under a letter is brighter or darker, so is the letter: highlights and folds run over the text. |
+| Follow the folds | The letters bend with the folds and bumps of the surface, as its light and shadow show them. |
 | Opacity, Soft edges | How solid the paint is, and how sharp its edges are. |
 | Move right, Move down | A nudge, in letter heights. `Place` puts the text back. |
 
@@ -205,7 +246,7 @@ Without the editor, the node picks the text itself:
 | `text` | One line for each text found, in the order of the numbers on the `found` output. An empty line leaves that text as it is. Not used once lines are picked in the editor. |
 | `font`, `color` | `color` is `auto` (the color of the old letters) or `#rrggbb`. |
 | `point_x`, `point_y` | Both at 0: the text is looked for over the whole image. Otherwise the place of the one text to replace, as a share of the width and the height. |
-| `size`, `spread`, `match_stroke`, `unevenness`, `shading`, `opacity`, `soften`, `seed`, `weight`, `shift_x`, `shift_y` | The look of the letters, as in the settings above. The editor writes them too. |
+| `size`, `spread`, `match_stroke`, `unevenness`, `shading`, `opacity`, `soften`, `seed`, `weight`, `shift_x`, `shift_y` | The look of the letters, as in the settings above. The editor writes them too. Outline, shadow, the second color, the material and `Follow the folds` have no inputs of their own: the editor keeps them in the node with the selected lines. |
 
 | Output | |
 |---|---|
@@ -221,14 +262,15 @@ Sixteen fonts are bundled in `fonts/bundled/` (their licenses are in `fonts/bund
 
 - **The search goes by looks alone.** A line has to show at least three marks of one height, color and stroke in a row, clearly unlike what surrounds them. Short, faint or handwritten text is missed, and now and then a lock of hair or the edge of a collar is taken for text. A click finds what the search missed; what it found by mistake is simply not clicked.
 - **Large decorative lettering** is often found in parts. Use `Extend the last line`.
-- **Bent text** is followed as far as a smooth curve goes: a mug, a sleeve, a banner. Text across sharp folds will not follow them.
+- **Bent text** is followed as far as a smooth curve goes: a mug, a sleeve, a banner. Text across sharp folds will not follow them; `Warp` and `Follow the folds` bend the new text by hand or by the light, but `Follow the folds` is a guess from brightness, not a model of the surface.
+- **Font matching** goes by the shapes of the old letters, which a model draws blurred and uneven. Take its list as five fonts to try, not as the answer.
 - **Text tilted by more than about 25 degrees** is found letter by letter.
 - **Very small text**, a few pixels high, is found poorly.
 - **Speech bubbles** are found line by line. Lettering a whole bubble is what [Comic Lettering](https://github.com/KazeKaze93/sd-comic-lettering) is for.
 
 ## Roadmap
 
-The plan, with everything that has been proposed so far, is in [ROADMAP.md](ROADMAP.md): handles and an eraser for the selection, outlines, shadows and materials for the letters, several variants of the model pass, presets and batch work.
+The plan, with everything that has been proposed so far, is in [ROADMAP.md](ROADMAP.md): several variants of the model pass, a model pass guided by the outline of the letters, presets, an automatic mode and batch work.
 
 ## For developers
 

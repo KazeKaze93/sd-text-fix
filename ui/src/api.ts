@@ -1,4 +1,4 @@
-import type { Look, Model, Options, Recipe, SessionInfo, Settings, Shape } from './types'
+import type { FontMatch, Look, Model, Options, Recipe, SessionInfo, Settings, Shape } from './types'
 
 const BASE = '/text_fix'
 
@@ -47,6 +47,9 @@ export const api = {
   resolve: (session: string, items: ItemBody[]) => post<{ selections: (Shape | null)[] }>('/resolve', { session, items }),
 
   find: (session: string) => post<{ found: Shape[] }>('/find', { session }),
+
+  /** The fonts most like the old letters of a line, closest first. */
+  match: (session: string, recipe: Recipe) => post<{ fonts: FontMatch[] }>('/match', { session, recipe }),
 
   preview: (session: string, items: ItemBody[], look: Look) =>
     post<{ version: number; empty: boolean; count: number }>('/preview', { session, items, look }),

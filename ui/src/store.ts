@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 import { api, type ItemBody } from './api'
 import { tellHost, type NodeState } from './bridge'
-import type { Item, Look, Mode, Model, Options, Point, Recipe, SessionInfo, Shape, Status, Stroke } from './types'
+import type { FontMatch, Item, Look, Mode, Model, Options, Point, Recipe, SessionInfo, Shape, Status, Stroke } from './types'
 
 const FALLBACK_LOOK: Look = {
   font: 'Arial Bold',
@@ -19,6 +19,19 @@ const FALLBACK_LOOK: Look = {
   soften: 0.7,
   shiftX: 0,
   shiftY: 0,
+  twoColors: false,
+  color2: '#ff5a3c',
+  split: 1,
+  outline: 0,
+  outlineColor: '#000000',
+  shadow: 0,
+  shadowColor: '#000000',
+  shadowX: 0.06,
+  shadowY: 0.08,
+  shadowBlur: 0.04,
+  effect: 'none',
+  effectStrength: 1,
+  relief: 0,
 }
 
 const FALLBACK_MODEL: Model = { strength: 0.3, steps: 24, cfg: 5, sampler: 'Euler a', resolution: 1024, padding: 64 }
@@ -34,7 +47,7 @@ function bodyOf(items: Item[]): ItemBody[] {
 
 /** A recipe without the parts that belong to it as one whole line: what goes into a block. */
 function bare(recipe: Recipe): Recipe {
-  const { shape: _shape, paint: _paint, ...rest } = recipe
+  const { shape: _shape, paint: _paint, path: _path, warp: _warp, ...rest } = recipe
   return rest
 }
 
@@ -67,6 +80,9 @@ interface State {
   active: string | null
   /** The brush's radius, in screen pixels. */
   brush: number
+  /** The fonts most like the old letters of a line, once asked for. */
+  matches: { key: string; fonts: FontMatch[] } | null
+  matching: boolean
 
   init: (options: Options) => void
   setTheme: (theme: 'dark' | 'light') => void
@@ -103,6 +119,11 @@ interface State {
   clearStrokes: (key: string) => Promise<void>
   joinItems: () => Promise<void>
   splitItem: (key: string) => Promise<void>
+  setPath: (key: string, points: Point[]) => Promise<void>
+  clearPath: (key: string) => Promise<void>
+  setWarp: (key: string, warp: Point[][]) => Promise<void>
+  clearWarp: (key: string) => Promise<void>
+  matchFonts: (key: string) => Promise<void>
 }
 
 export const useStore = create<State>((set, get) => {
@@ -114,6 +135,7 @@ export const useStore = create<State>((set, get) => {
       session,
       items: [],
       active: null,
+      matches: null,
       view: 'result',
       resultVersion: null,
       blended: false,
@@ -180,6 +202,8 @@ export const useStore = create<State>((set, get) => {
     status: { text: 'Drop an image here, paste one, or open a file.', tone: 'info' },
     active: null,
     brush: 12,
+    matches: null,
+    matching: false,
 
     init: (options) =>
       set({
@@ -501,6 +525,58 @@ export const useStore = create<State>((set, get) => {
         tellNode()
       } catch (error) {
         fail(error)
+      }
+    },
+
+    setPath: async (key, points) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || points.length < 2) return
+      // A new place for the text: the hand shape and the warp were made for the old one.
+      const { shape: _shape, warp: _warp, ...recipe } = item.recipe
+      const rounded = points.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as Point)
+      await remake(key, { ...recipe, path: rounded }, 'The new text follows the line you drew.')
+    },
+
+    clearPath: async (key) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || !item.recipe.path) return
+      const { path: _path, warp: _warp, ...recipe } = item.recipe
+      await remake(key, recipe, 'The new text is back where the old one was.')
+    },
+
+    setWarp: async (key, warp) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item) return
+      const rounded = warp.map((row) => row.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as Point))
+      const moved = rounded.some((row) => row.some(([x, y]) => x !== 0 || y !== 0))
+      const { warp: _warp, ...recipe } = item.recipe
+      await remake(key, moved ? { ...recipe, warp: rounded } : recipe)
+    },
+
+    clearWarp: async (key) => {
+      const item = get().items.find((entry) => entry.key === key)
+      if (!item || !item.recipe.warp) return
+      const { warp: _warp, ...recipe } = item.recipe
+      await remake(key, recipe, 'The letters are no longer bent by hand.')
+    },
+
+    matchFonts: async (key) => {
+      const { session, items, matching } = get()
+      const item = items.find((entry) => entry.key === key)
+      if (!session || !item || matching) return
+      set({ matching: true })
+      try {
+        const { fonts } = await api.match(session.session, item.recipe)
+        set({
+          matches: { key, fonts },
+          status: fonts.length
+            ? { text: `Closest to the old letters: ${fonts[0].name}. Pick one of the five below the font list.`, tone: 'info' }
+            : { text: 'The old letters are too few or too blurred to tell their font.', tone: 'warning' },
+        })
+      } catch (error) {
+        fail(error)
+      } finally {
+        set({ matching: false })
       }
     },
   }
