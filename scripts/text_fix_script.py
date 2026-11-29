@@ -6,6 +6,8 @@ way the host saves its own, run the model pass), and makes the one hidden part t
 needs: a button that carries the editor's result into a tab's gallery. The icon under
 Generate and the button under the gallery are made by javascript/text_fix.js.
 """
+import base64
+import io
 import os
 import sys
 
@@ -37,6 +39,58 @@ class WebUIHost(web.Host):
             return [sampler.name for sampler in sd_samplers.samplers_for_img2img]
         except Exception:
             return []
+
+    @staticmethod
+    def controlnet_script():
+        """The ControlNet script of the img2img tab: built into Forge and reForge, an
+        extension in AUTOMATIC1111. None when there is none."""
+        runner = getattr(scripts, "scripts_img2img", None)
+        for script in getattr(runner, "alwayson_scripts", []) or []:
+            try:
+                if script.title() == "ControlNet":
+                    return script
+            except Exception:
+                continue
+        return None
+
+    def controlnets(self):
+        if self.controlnet_script() is None:
+            return []
+        names = []
+        try:  # Forge and reForge
+            from lib_controlnet import global_state
+            names = list(global_state.get_all_controlnet_names())
+        except ImportError:
+            try:  # the AUTOMATIC1111 extension
+                from scripts import global_state
+                names = list(getattr(global_state, "cn_models", {}).keys())
+            except ImportError:
+                names = []
+        return [name for name in names if name and name != "None"]
+
+    def guide(self, p, image, model):
+        """Guide the pass by the edges of the drawn letters: a ControlNet unit with the canny
+        preprocessor over the image as drawn, so the model may repaint the surface but keeps
+        the letters' shapes. Only the ControlNet script runs alongside the pass."""
+        script = self.controlnet_script()
+        if script is None:
+            raise RuntimeError("ControlNet is not installed: turn off the guide by the letters' edges.")
+        buffer = io.BytesIO()
+        image.save(buffer, "PNG")
+        unit = {
+            "enabled": True, "module": "canny", "model": model["guide"], "weight": float(model["guideWeight"]),
+            "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii"),
+            "resize_mode": "Crop and Resize", "processor_res": int(model["resolution"]), "threshold_a": 100,
+            "threshold_b": 200, "guidance_start": 0.0, "guidance_end": 1.0, "pixel_perfect": True,
+            "control_mode": "Balanced",
+        }
+        count = script.args_to - script.args_from
+        units = [unit] + [{"enabled": False} for _ in range(max(0, count - 1))]
+        runner = scripts.ScriptRunner()
+        runner.scripts = [script]
+        runner.alwayson_scripts = [script]
+        p.scripts = runner
+        p.script_args = [None] * script.args_from + units
 
     def save(self, image, parameters, tab):
         """Save the way the host saves a generation of that tab: its folder, file name pattern,
@@ -77,10 +131,13 @@ class WebUIHost(web.Host):
                 do_not_save_samples=True,
                 do_not_save_grid=True,
             )
-            # No scripts of the page take part in this pass. reForge still reads p.scripts, so
-            # it gets a runner with nothing in it rather than None.
+            # No scripts of the page take part in this pass, but ControlNet when the pass is
+            # guided by the letters. reForge still reads p.scripts, so it gets a runner with
+            # nothing in it rather than None.
             p.scripts = scripts.ScriptRunner()
             p.script_args = []
+            if model.get("guide"):
+                self.guide(p, image, model)
             shared.state.begin(job="text_fix")
             try:
                 processed = processing.process_images(p)

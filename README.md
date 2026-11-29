@@ -226,6 +226,7 @@ What the search left behind (a stray letter, an underline, a mark next to the te
 | | |
 |---|---|
 | Denoising strength | How much the model may repaint. 0.25 to 0.35 keeps the letters readable. Higher values bring the gibberish back, one letter at a time. |
+| Guide by the letters' edges | Shown when the host has ControlNet models (built into Forge and reForge; the ControlNet extension in AUTOMATIC1111). A canny or lineart model holds the edges of the drawn letters, so the strength can go up to about 0.45 and the surface takes more of the model's texture while the letters keep their shape. `Guide weight` sets how firmly. It doubles the time of a pass. |
 | Variants | 1 to 4 passes, each with a seed of its own. They show close up under the image; a click makes one the result. Each takes as long as one pass. |
 | Prompt | Filled from the image when it carries its generation parameters. An empty prompt works too. |
 | Leave out words that ask for text | On by default. Tags such as `large text printed on hoodie`, `sign that says "OPEN"`, `logo` or `english text` make the model write letters of its own, so they are left out of this pass (the field keeps them), and `text, letters, watermark` goes into the negative. LoRA calls are kept whatever their names say. The status line names what was left out. |

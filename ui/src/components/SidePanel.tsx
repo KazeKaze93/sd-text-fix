@@ -10,6 +10,8 @@ import { cn } from '@/lib/utils'
 const fixed = (digits: number) => (value: number) => value.toFixed(digits)
 const percent = (value: number) => `${Math.round(value * 100)}%`
 
+const OFF = 'Off'
+
 const EFFECTS: { value: Effect; label: string }[] = [
   { value: 'none', label: 'Paint' },
   { value: 'embroidery', label: 'Embroidery' },
@@ -555,6 +557,8 @@ function ModelPass() {
   }
 
   const samplers = options?.samplers.length ? options.samplers : [model.sampler]
+  const controlnets = options?.controlnets ?? []
+  const guide = model.guide && controlnets.includes(model.guide) ? model.guide : OFF
   return (
     <Section title="Model pass">
       <SliderField
@@ -567,6 +571,32 @@ function ModelPass() {
         step={0.01}
         format={fixed(2)}
       />
+      {controlnets.length > 0 && (
+        <>
+          <Field
+            label="Guide by the letters' edges"
+            hint="A ControlNet model (canny or lineart) holds the shapes of the letters, so the strength can go higher without the model changing them."
+          >
+            <Select
+              value={guide}
+              onValueChange={(chosen) => setModel({ guide: chosen === OFF ? '' : chosen })}
+              options={[OFF, ...controlnets]}
+            />
+          </Field>
+          {model.guide && (
+            <SliderField
+              label="Guide weight"
+              hint="How firmly the edges hold the letters"
+              value={model.guideWeight}
+              onChange={(guideWeight) => setModel({ guideWeight })}
+              min={0.1}
+              max={1.5}
+              step={0.05}
+              format={fixed(2)}
+            />
+          )}
+        </>
+      )}
       <SliderField
         label="Variants"
         hint="Passes with different seeds, to pick the one whose letters came out right. Each takes as long as one pass."

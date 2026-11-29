@@ -48,6 +48,9 @@ export interface Model {
   variants: number
   /** Leave the tags that ask for text out of the prompt, and put "text" in the negative. */
   cleanPrompt: boolean
+  /** The ControlNet model that guides the pass by the edges of the letters; empty for none. */
+  guide: string
+  guideWeight: number
 }
 
 /** The variants of the last model pass. */
@@ -140,6 +143,8 @@ export interface Settings {
 export interface Options {
   fonts: string[]
   samplers: string[]
+  /** The ControlNet models the host has; empty when it has none. */
+  controlnets?: string[]
   canBlend: boolean
   host: 'a1111' | 'comfyui'
   settings: Settings

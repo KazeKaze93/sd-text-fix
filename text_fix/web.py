@@ -52,7 +52,7 @@ COLOR_KEYS = ("color", "color2", "outlineColor", "shadowColor")
 WARP_ROWS, WARP_COLS = 3, 4  # the grid of a hand warp
 MODEL_DEFAULTS = {
     "strength": 0.3, "steps": 24, "cfg": 5.0, "sampler": "Euler a", "resolution": 1024, "padding": 64,
-    "variants": 1, "cleanPrompt": True,
+    "variants": 1, "cleanPrompt": True, "guide": "", "guideWeight": 0.6,
 }
 MAX_VARIANTS = 4
 
@@ -110,7 +110,7 @@ LIMITS = {
     "size": (0.5, 2.0), "fill": (0.0, 1.0), "weight": (-1.0, 1.0), "uneven": (0.0, 1.0), "seed": (0, 1000),
     "shading": (0.0, 1.0), "opacity": (0.3, 1.0), "soften": (0.0, 3.0), "shiftX": (-2.0, 2.0), "shiftY": (-2.0, 2.0),
     "strength": (0.05, 0.6), "steps": (4, 60), "cfg": (1.0, 15.0), "resolution": (512, 1536), "padding": (16, 256),
-    "reach": (0.1, 1.0), "variants": (1, MAX_VARIANTS), "split": (0.0, 1.0), "outline": (0.0, 0.3), "shadow": (0.0, 1.0), "shadowX": (-0.5, 0.5),
+    "reach": (0.1, 1.0), "variants": (1, MAX_VARIANTS), "guideWeight": (0.1, 1.5), "split": (0.0, 1.0), "outline": (0.0, 0.3), "shadow": (0.0, 1.0), "shadowX": (-0.5, 0.5),
     "shadowY": (-0.5, 0.5), "shadowBlur": (0.0, 0.5), "effectStrength": (0.0, 1.0), "relief": (0.0, 1.0),
 }
 
@@ -573,6 +573,10 @@ class Host(object):
     def samplers(self):
         return []
 
+    def controlnets(self):
+        """The ControlNet models the pass can be guided by; empty when there are none."""
+        return []
+
     def can_blend(self):
         return False
 
@@ -582,7 +586,12 @@ def answer_options(host):
     settings = load_settings()
     if settings["look"]["font"] not in fonts:
         settings["look"]["font"] = "Arial Bold" if "Arial Bold" in fonts else fonts[0]
+    try:
+        controlnets = list(host.controlnets())
+    except Exception:  # ControlNet is an extra: the editor works without it
+        controlnets = []
     return 200, {"fonts": fonts, "samplers": host.samplers(), "canBlend": host.can_blend(), "host": host.name,
+                 "controlnets": controlnets,
                  "settings": settings, "defaults": {"look": LOOK_DEFAULTS, "model": MODEL_DEFAULTS},
                  "limits": LIMITS}
 

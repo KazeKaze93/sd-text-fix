@@ -58,6 +58,8 @@ const FALLBACK_MODEL: Model = {
   padding: 64,
   variants: 1,
   cleanPrompt: true,
+  guide: '',
+  guideWeight: 0.6,
 }
 
 const HINT = 'Click the text to replace. Yellow outlines are what the search found.'
@@ -238,7 +240,12 @@ export const useStore = create<State>((set, get) => {
       set({
         options,
         look: { ...FALLBACK_LOOK, ...options.settings.look },
-        model: { ...FALLBACK_MODEL, ...options.settings.model },
+        model: {
+          ...FALLBACK_MODEL,
+          ...options.settings.model,
+          // A ControlNet model kept from before that the host no longer has is dropped.
+          guide: (options.controlnets ?? []).includes(options.settings.model.guide ?? '') ? options.settings.model.guide : '',
+        },
         reach: options.settings.reach,
         showFound: options.settings.showFound,
       }),

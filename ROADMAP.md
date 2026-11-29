@@ -46,7 +46,7 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 - [x] Several variants of the model pass to choose from, in one run.
 - [x] Before and after under one slider.
-- [ ] A model pass guided by the outline of the letters (ControlNet), so that the strength can go up without the letters changing.
+- [x] A model pass guided by the edges of the letters (ControlNet), so that the strength can go up without the letters changing.
 - [x] Words that ask for text taken out of the prompt by themselves.
 
 ## Workflow
@@ -65,5 +65,5 @@ These are bugs and rough edges rather than features, and are worked on alongside
 - The search takes hair, collars and tiles for text now and then.
 - Large decorative lettering is found in parts.
 - A click away from any text could select a large patch that is not text; a click now has to land on something that looks like a line of text, but a lock of hair can still pass.
-- The model pass can change a letter at a higher strength, most of all where the letter lies on a fold or a seam. Variants and the cleaned prompt make it rarer; the ControlNet pass is meant to end it.
+- The model pass can change a letter at a higher strength, most of all where the letter lies on a fold or a seam. Variants, the cleaned prompt and the ControlNet guide make it rarer, but a letter across a dark seam is still lost: the model draws the seam back over it.
 - A1111, Forge and ComfyUI are not yet tested as thoroughly as reForge.
