@@ -7,3 +7,4 @@ node_modules/
 *.tsbuildinfo
 user_presets.json
 user_presets.json.tmp
+models/

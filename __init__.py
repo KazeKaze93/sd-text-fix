@@ -1,4 +1,6 @@
 """ComfyUI entry point. A1111 / Forge / reForge load scripts/ instead and never import this."""
+import os
+
 from .comfy_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from .text_fix import web
 
@@ -16,6 +18,13 @@ class ComfyHost(web.Host):
             return folder_paths.get_output_directory()
         except ImportError:
             return web.Host.output_folder(self)
+
+    def model_dir(self):
+        try:
+            import folder_paths
+            return os.path.join(folder_paths.models_dir, "text_fix")
+        except ImportError:
+            return web.Host.model_dir(self)
 
     def allows_folders(self):
         try:

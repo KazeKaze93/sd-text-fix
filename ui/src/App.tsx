@@ -46,6 +46,8 @@ export default function App() {
   const model = useStore((state) => state.model)
   const reach = useStore((state) => state.reach)
   const showFound = useStore((state) => state.showFound)
+  const search = useStore((state) => state.search)
+  const readOld = useStore((state) => state.readOld)
   const options = useStore((state) => state.options)
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -84,11 +86,11 @@ export default function App() {
   }, [textKey, lookKey])
 
   // The settings are kept between sessions.
-  const settingsKey = JSON.stringify({ look, model, reach, showFound })
+  const settingsKey = JSON.stringify({ look, model, reach, showFound, search, readOld })
   useEffect(() => {
     if (!options) return
     const timer = window.setTimeout(() => {
-      void api.saveSettings({ look, model, reach, showFound }).catch(() => undefined)
+      void api.saveSettings({ look, model, reach, showFound, search, readOld }).catch(() => undefined)
     }, 800)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps

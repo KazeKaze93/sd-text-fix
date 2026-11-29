@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   Brush,
   Combine,
+  Download,
   Eraser,
   Grid3x3,
   LoaderCircle,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react'
 
 import { useStore } from '@/store'
-import type { Effect } from '@/types'
+import type { Effect, Search } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Section, Select, SliderField, SwitchField, Textarea, Tooltip } from '@/components/ui/controls'
 import { fontFamilyOf } from '@/fonts'
@@ -208,6 +209,87 @@ function Lines() {
           })}
         </ol>
       )}
+    </Section>
+  )
+}
+
+const SEARCHES: { value: Search; label: string }[] = [
+  { value: 'auto', label: 'Detector when it is here' },
+  { value: 'light', label: 'Detector, light' },
+  { value: 'full', label: 'Detector, full' },
+  { value: 'looks', label: 'By looks alone' },
+]
+
+const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(bytes < 1e8 ? 1 : 0)} MB`
+
+/** How the text is found and read: by looks, or with the neural detector, and its models. */
+function Finding() {
+  const options = useStore((state) => state.options)
+  const search = useStore((state) => state.search)
+  const setSearch = useStore((state) => state.setSearch)
+  const readOld = useStore((state) => state.readOld)
+  const setReadOld = useStore((state) => state.setReadOld)
+  const models = useStore((state) => state.models)
+  const downloadModels = useStore((state) => state.downloadModels)
+  const label = SEARCHES.find((entry) => entry.value === search)?.label ?? SEARCHES[0].label
+  const inUse = models?.inUse ?? 'looks'
+  const downloading = models?.download.running
+  const progress = models && models.download.total ? Math.round((models.download.done / models.download.total) * 100) : 0
+
+  return (
+    <Section title="Finding the text" defaultOpen={!options?.models?.ready.light}>
+      <Field
+        label="Search"
+        hint="The detector also finds large, heavy, faint and hand-written lettering, and is not fooled by hair or eyes as often as the search by looks."
+      >
+        <Select
+          value={label}
+          onValueChange={(chosen) => void setSearch(SEARCHES.find((entry) => entry.label === chosen)?.value ?? 'auto')}
+          options={SEARCHES.map((entry) => entry.label)}
+        />
+      </Field>
+      <p className="text-xs text-muted-foreground">
+        Looking now: <b>{inUse === 'looks' ? 'by looks alone' : `with the ${inUse} detector`}</b>
+      </p>
+      {models && !models.onnx && (
+        <p className="text-xs text-amber-500">This host's Python has no onnxruntime: only the search by looks works.</p>
+      )}
+      {models?.onnx &&
+        (['light', 'full'] as const).map((choice) =>
+          models.ready[choice] ? null : (
+            <div key={choice} className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">
+                The {choice} detector is not here ({megabytes(models.missing[choice])})
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7"
+                disabled={downloading}
+                onClick={() => void downloadModels(choice)}
+              >
+                <Download /> Get it
+              </Button>
+            </div>
+          ),
+        )}
+      {downloading && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <div className="h-1.5 overflow-hidden rounded bg-muted">
+            <div className="h-full bg-primary transition-[width]" style={{ width: `${progress}%` }} />
+          </div>
+          <span>
+            {models?.download.current} · {progress}%
+          </span>
+        </div>
+      )}
+      <SwitchField
+        label="Start with the old text"
+        hint="A new line's text field starts with what its old letters say, read by the detector's reader: correct the gibberish instead of typing it all"
+        checked={readOld}
+        onChange={setReadOld}
+        disabled={!models?.ready.light && !models?.ready.full}
+      />
     </Section>
   )
 }
@@ -743,6 +825,7 @@ export function SidePanel() {
     <aside className="flex w-[340px] shrink-0 flex-col border-l bg-card">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <Lines />
+        <Finding />
         <Letters />
         <OutlineAndShadow />
         <Material />

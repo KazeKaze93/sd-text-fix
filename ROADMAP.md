@@ -25,8 +25,10 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 - [x] Handles on the selection: drag its corners and its bend with the mouse when the search got it wrong.
 - [x] An eraser brush: paint over what has to go together with the text.
-- [ ] An optional neural text detector, for handwritten and faint text.
-- [ ] Reading the old text and putting it in the text field as a start.
+- [x] An optional neural text detector, for large, handwritten and faint text (PP-OCR in ONNX).
+- [x] Reading the old text and putting it in the text field as a start.
+- [ ] Reading other scripts than the Latin one (Cyrillic, Japanese and the rest: PP-OCR has readers for them).
+- [ ] A click that uses the detector too, around the clicked point.
 - [x] The lines of a speech bubble taken as one block, with line breaks.
 
 ## The look of the text
@@ -62,8 +64,8 @@ Text Fix is an MVP in active development. This is what is planned, in the order 
 
 These are bugs and rough edges rather than features, and are worked on alongside the above.
 
-- The search takes hair, collars and tiles for text now and then.
-- Large decorative lettering is found in parts.
+- The search by looks takes hair, eyes, collars and tiles for text now and then, and misses large heavy lettering; the detector rarely does either, but it is optional.
+- Large decorative lettering is found in parts by the search by looks.
 - A click away from any text could select a large patch that is not text; a click now has to land on something that looks like a line of text, but a lock of hair can still pass.
 - The model pass can change a letter at a higher strength, most of all where the letter lies on a fold or a seam. Variants, the cleaned prompt and the ControlNet guide make it rarer, but a letter across a dark seam is still lost: the model draws the seam back over it.
 - A1111, Forge and ComfyUI are not yet tested as thoroughly as reForge.

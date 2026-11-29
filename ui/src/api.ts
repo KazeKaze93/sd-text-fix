@@ -1,4 +1,4 @@
-import type { FontMatch, Look, Model, Options, Recipe, SessionInfo, Settings, Shape } from './types'
+import type { FontMatch, Look, Model, Models, Options, Recipe, SessionInfo, Settings, Shape } from './types'
 
 const BASE = '/text_fix'
 
@@ -54,7 +54,10 @@ export const api = {
   node: (node: string) => post<SessionInfo>('/session/node', { node }),
 
   pick: (session: string, x: number, y: number, reach: number, extend?: Recipe) =>
-    post<{ recipe: Recipe | null; selection: Shape | null }>('/pick', { session, x, y, reach, extend }),
+    post<{ recipe: Recipe | null; selection: Shape | null; reading?: string }>('/pick', { session, x, y, reach, extend }),
+
+  /** The detector's models: what is here, or fetch the ones a detector needs. */
+  models: (action: 'status' | 'download', choice?: 'light' | 'full') => post<Models>('/models', { action, choice }),
 
   resolve: (session: string, items: ItemBody[]) => post<{ selections: (Shape | null)[] }>('/resolve', { session, items }),
 
