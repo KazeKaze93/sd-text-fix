@@ -104,6 +104,10 @@ class WebUIHost(web.Host):
         path = saved[0] if isinstance(saved, (tuple, list)) else saved
         return os.path.abspath(path or folder)
 
+    def model_dir(self):
+        from modules import paths
+        return os.path.join(paths.models_path, "text_fix")
+
     def output_folder(self):
         opts = shared.opts
         return getattr(opts, "outdir_samples", "") or getattr(opts, "outdir_img2img_samples", "") \

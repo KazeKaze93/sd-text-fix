@@ -23,6 +23,7 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 - [Erasing](#erasing)
 - [Along a path, bent by hand](#along-a-path-bent-by-hand)
 - [The look of the letters](#the-look-of-the-letters)
+- [Finding and reading the text](#finding-and-reading-the-text)
 - [Without opening the editor](#without-opening-the-editor)
 - [Settings](#settings)
 - [The model pass](#the-model-pass)
@@ -56,7 +57,7 @@ One repository, two hosts: an **extension for AUTOMATIC1111 / Forge / reForge** 
 | Host | AUTOMATIC1111, Forge or reForge; or ComfyUI |
 | Python packages | `numpy`, `opencv-python`, `Pillow` 9.2 or newer. Both hosts already ship them: nothing is installed. |
 | Node.js | Not needed. The editor comes built. |
-| Models | None of its own. The model pass uses the checkpoint you have loaded. |
+| Models | None needed. The model pass uses the checkpoint you have loaded. The optional text detector and reader (PaddleOCR's PP-OCR in ONNX, Apache-2.0) are fetched by a button in the editor: 12.6 MB for the light detector and the reader, 88 MB more for the full detector. They run on `onnxruntime`, which both hosts already ship. |
 
 ## Install
 
@@ -110,6 +111,18 @@ The 🔤 button under the gallery of txt2img and img2img opens the editor the sa
 `Use as the image` makes the result the image to go on with the next text. `Undo` takes that back. `Save` writes the result to the host's output folder for images (the img2img one, unless a common folder is set), with the generation parameters of the source image kept. `To gallery` puts the result into the gallery of the tab the image came from and closes the editor. `img2img` and `Inpaint` put it there too, then send it on to that tab with the generation parameters, as the host's own buttons under the gallery do. `Esc` closes the editor.
 
 The settings of the look and of the model pass are kept between sessions. `Preset`, at the top of `Letters`, keeps a whole look (font, colors, outline, shadow, material and the rest) under a name: `Save` stores the look as it is, the list brings one back, the bin deletes it. The auto mode and a whole folder can use presets too.
+
+## Finding and reading the text
+
+Out of the box the text is found by looks: thin marks of one height and color in a row. That misses large, heavy and hand-written lettering, and now and then takes a lock of hair or an eye for a line. `Finding the text`, in the side panel, adds a neural text detector that does much better at both:
+
+| | |
+|---|---|
+| **Search** | `Detector when it is here` (the default: the light detector once its models are fetched, by looks until then), `Detector, light`, `Detector, full`, or `By looks alone`. The line under it says which one is looking now. |
+| **Get it** | Fetches a detector's models from Hugging Face into `models/text_fix` of the host (A1111 family: the WebUI's `models` folder; ComfyUI: its `models` folder). Light: 4.7 MB detector plus the 7.8 MB reader. Full: an 88 MB detector, slower, better on small badges and patches. |
+| **Start with the old text** | A new line's text field starts with what its old letters say, read by the detector's reader (English letters and signs). The model's gibberish reads as gibberish, of course: correct it rather than type the whole line. |
+
+The detector is used by `Find text`, the auto mode, a whole folder and the ComfyUI node alike. A click on the image still finds text by looks, around the click.
 
 ## Without opening the editor
 
@@ -281,10 +294,10 @@ Sixteen fonts are bundled in `fonts/bundled/` (their licenses are in `fonts/bund
 
 ## Limits
 
-- **The search goes by looks alone.** A line has to show at least three marks of one height, color and stroke in a row, clearly unlike what surrounds them. Short, faint or handwritten text is missed, and now and then a lock of hair or the edge of a collar is taken for text. A click finds what the search missed; what it found by mistake is simply not clicked.
+- **Without the detector the search goes by looks alone.** A line has to show at least three marks of one height, color and stroke in a row, clearly unlike what surrounds them. Short, faint, large or handwritten text is missed, and now and then a lock of hair, an eye or the edge of a collar is taken for text. The detector (see [Finding and reading the text](#finding-and-reading-the-text)) does much better; a click finds what any search missed.
 - **Large decorative lettering** is often found in parts. Use `Extend the last line`.
 - **Bent text** is followed as far as a smooth curve goes: a mug, a sleeve, a banner. Text across sharp folds will not follow them; `Warp` and `Follow the folds` bend the new text by hand or by the light, but `Follow the folds` is a guess from brightness, not a model of the surface.
-- **The auto mode and a whole folder** work without a click, so they inherit every false find of the search: an eye and the hair over it were once taken for a line and painted over. Keep the originals (the auto mode does by default; a folder never touches them).
+- **The auto mode and a whole folder** work without a click, so they inherit every false find of the search: by looks alone, an eye and the hair over it were once taken for a line and painted over (the detector found the real lettering on the same image and left the eyes alone). Use the detector, and keep the originals (the auto mode does by default; a folder never touches them).
 - **Font matching** goes by the shapes of the old letters, which a model draws blurred and uneven. Take its list as five fonts to try, not as the answer.
 - **Text tilted by more than about 25 degrees** is found letter by letter.
 - **Very small text**, a few pixels high, is found poorly.

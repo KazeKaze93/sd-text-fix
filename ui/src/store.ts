@@ -17,6 +17,8 @@ import type {
   Stroke,
   Variants,
   View,
+  Models,
+  Search,
 } from './types'
 
 const FALLBACK_LOOK: Look = {
@@ -114,6 +116,9 @@ interface State {
   /** Looks saved under a name, and the one last chosen or saved. */
   presets: Record<string, Look>
   preset: string
+  search: Search
+  readOld: boolean
+  models: Models | null
 
   init: (options: Options) => void
   setTheme: (theme: 'dark' | 'light') => void
@@ -156,6 +161,9 @@ interface State {
   setWarp: (key: string, warp: Point[][]) => Promise<void>
   clearWarp: (key: string) => Promise<void>
   matchFonts: (key: string) => Promise<void>
+  setSearch: (search: Search) => Promise<void>
+  setReadOld: (readOld: boolean) => void
+  downloadModels: (choice: 'light' | 'full') => Promise<void>
   applyPreset: (name: string) => void
   savePreset: (name: string) => Promise<void>
   deletePreset: (name: string) => Promise<void>
@@ -243,6 +251,9 @@ export const useStore = create<State>((set, get) => {
     matching: false,
     presets: {},
     preset: '',
+    search: 'auto',
+    readOld: true,
+    models: null,
 
     init: (options) =>
       set({
@@ -257,6 +268,9 @@ export const useStore = create<State>((set, get) => {
         reach: options.settings.reach,
         showFound: options.settings.showFound,
         presets: options.presets ?? {},
+        search: options.settings.search ?? 'auto',
+        readOld: options.settings.readOld ?? true,
+        models: options.models ?? null,
       }),
 
     setTheme: (theme) => set({ theme }),
@@ -332,7 +346,8 @@ export const useStore = create<State>((set, get) => {
             active = last.key
           } else {
             const existing = state.items.find((item) => sameShape(item.shape, shape))
-            const fresh = existing ?? { key: `i${nextKey++}`, recipe, shape, text: '' }
+            // A new line starts with what its old letters say, when they can be read.
+            const fresh = existing ?? { key: `i${nextKey++}`, recipe, shape, text: answer.reading ?? '' }
             next = mode === 'add' ? (existing ? state.items : [...state.items, fresh]) : [fresh]
             active = fresh.key
           }
@@ -633,6 +648,43 @@ export const useStore = create<State>((set, get) => {
       if (!item || !item.recipe.warp) return
       const { warp: _warp, ...recipe } = item.recipe
       await remake(key, recipe, 'The letters are no longer bent by hand.')
+    },
+
+    setSearch: async (search) => {
+      set({ search })
+      const { look, model, reach, showFound, readOld, session } = get()
+      try {
+        // The server looks by what is kept: keep it now, then look again.
+        await api.saveSettings({ look, model, reach, showFound, search, readOld })
+        set({ models: await api.models('status') })
+        if (session) await get().findAgain()
+      } catch (error) {
+        fail(error)
+      }
+    },
+
+    setReadOld: (readOld) => {
+      set({ readOld })
+      const { look, model, reach, showFound, search } = get()
+      // The server reads the old letters by what is kept: keep it now, not a moment later.
+      void api.saveSettings({ look, model, reach, showFound, search, readOld }).catch(() => undefined)
+    },
+
+    downloadModels: async (choice) => {
+      try {
+        let state = await api.models('download', choice)
+        set({ models: state, status: { text: 'Fetching the detector’s models…', tone: 'info' } })
+        while (state.download.running) {
+          await new Promise((done) => window.setTimeout(done, 700))
+          state = await api.models('status')
+          set({ models: state })
+        }
+        if (state.download.error) throw new Error(`The download failed: ${state.download.error}`)
+        set({ status: { text: 'The detector is here. Find text looks with it now.', tone: 'success' } })
+        if (get().session) await get().findAgain()
+      } catch (error) {
+        fail(error)
+      }
     },
 
     applyPreset: (name) => {

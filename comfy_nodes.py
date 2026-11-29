@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from .text_fix import Look, blend_mask, erase, find_all, list_fonts, locate, parse_color, preview, replace, web
+from .text_fix import Look, blend_mask, erase, list_fonts, locate, parse_color, preview, replace, web
 
 AUTO = "auto"
 
@@ -122,7 +122,7 @@ class TextFix(object):
                 found = [one] if one is not None else []
                 jobs = [(found[0], " ".join(text.split()), False)] if found else []
             else:
-                found = find_all(rgb)
+                found = web.find_text(rgb)  # the detector when its models are here, else by looks
                 jobs = [(selection, line, False) for selection, line in zip(found, lines)]
             if not found and not items:
                 print("[Text Fix] no text found in the image")

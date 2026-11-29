@@ -138,6 +138,24 @@ export interface Settings {
   model: Model
   reach: number
   showFound: boolean
+  /** How the text is looked for: by looks, or with a detector ("auto": the light one when it is here). */
+  search: Search
+  /** Put what the old letters say into the text field of a new line. */
+  readOld: boolean
+}
+
+export type Search = 'auto' | 'looks' | 'light' | 'full'
+
+/** The detector's models on the server. */
+export interface Models {
+  onnx: boolean
+  ready: { light: boolean; full: boolean }
+  /** Bytes still to fetch for each detector. */
+  missing: { light: number; full: number }
+  download: { running: boolean; done: number; total: number; current: string; error: string }
+  /** The search that actually runs now. */
+  inUse: 'looks' | 'light' | 'full'
+  folder: string
 }
 
 export interface Options {
@@ -147,6 +165,7 @@ export interface Options {
   controlnets?: string[]
   /** Looks saved under a name. */
   presets?: Record<string, Look>
+  models?: Models
   canBlend: boolean
   host: 'a1111' | 'comfyui'
   settings: Settings

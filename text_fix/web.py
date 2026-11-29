@@ -28,6 +28,7 @@ from PIL import Image, PngImagePlugin
 from .core import (EFFECTS, Look, Selection, blend_mask, erase, find_all, follow_path, join, locate, match_fonts,
                    paint, parse_color, replace, reshape, shape_of, warp)
 from .fonts import list_fonts
+from . import neural
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTENSION = os.path.basename(BASE_DIR)
@@ -311,6 +312,57 @@ def clean_items(given):
 
 # ---------------------------------------------------------------- settings kept between sessions
 
+SEARCHES = ("auto", "looks", "light", "full")
+
+
+def _search(value):
+    """How the text is looked for: "looks" (by looks alone), "light" or "full" (a detector),
+    or "auto": the light detector when its models are here, else by looks."""
+    return value if value in SEARCHES else "auto"
+
+
+def search_in_use(choice=None):
+    # type: (Optional[str]) -> str
+    """The search that actually runs: a detector only when its models are here and
+    onnxruntime can be imported."""
+    choice = _search(choice if choice is not None else load_settings()["search"])
+    if choice == "auto":
+        choice = "light"
+    if choice in ("light", "full") and neural.available() and neural.ready(choice):
+        return choice
+    return "looks"
+
+
+def find_text(rgb, choice=None):
+    # type: (np.ndarray, Optional[str]) -> List[Selection]
+    """Every line of text on an image, by the search that is set: the detector, or by looks.
+    A detector that fails falls back to the search by looks."""
+    use = search_in_use(choice)
+    if use != "looks":
+        try:
+            return neural.find(rgb, use)
+        except Exception as error:
+            sys.stderr.write("text_fix: the detector failed, looking by looks instead: %r\n" % (error,))
+    return find_all(rgb)
+
+
+def reading_for(rgb, selection):
+    # type: (np.ndarray, Selection) -> str
+    """What the old letters of a selection say, when reading is on and the reader is here."""
+    if not load_settings()["readOld"]:
+        return ""
+    reading = getattr(selection, "reading", None)
+    if reading is not None:
+        return reading
+    if not (neural.available() and neural.present("rec") and neural.present("dict")):
+        return ""
+    try:
+        text, sure = neural.reading_of(rgb, selection)
+    except Exception:
+        return ""
+    return text if sure >= 0.3 else ""
+
+
 def load_settings():
     # type: () -> Dict[str, Any]
     try:
@@ -324,7 +376,8 @@ def load_settings():
     model.pop("negative", None)
     return {"look": clean_look(data.get("look")), "model": model,
             "reach": _number(data.get("reach"), 0.3, LIMITS["reach"]),
-            "showFound": bool(data.get("showFound", True))}
+            "showFound": bool(data.get("showFound", True)), "search": _search(data.get("search")),
+            "readOld": bool(data.get("readOld", True))}
 
 
 def save_settings(given):
@@ -334,7 +387,8 @@ def save_settings(given):
     model.pop("negative", None)
     data = {"look": clean_look(given.get("look")), "model": model,
             "reach": _number(given.get("reach"), 0.3, LIMITS["reach"]),
-            "showFound": bool(given.get("showFound", True))}
+            "showFound": bool(given.get("showFound", True)), "search": _search(given.get("search")),
+            "readOld": bool(given.get("readOld", True))}
     temporary = SETTINGS_FILE + ".tmp"
     with io.open(temporary, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
@@ -385,7 +439,7 @@ class Session(object):
         # type: () -> List[Selection]
         if self.found is None:
             try:
-                self.found = find_all(self.rgb)
+                self.found = find_text(self.rgb)
             except Exception as error:  # the search is a help: a click still works without it
                 sys.stderr.write("text_fix: the search over the image failed: %r\n" % (error,))
                 self.found = []
@@ -568,7 +622,7 @@ def auto_replace(rgb, lines, look):
     if not wanted:
         return rgb, []
     done = []
-    for selection, line in zip(by_prominence(find_all(rgb)), wanted):
+    for selection, line in zip(by_prominence(find_text(rgb)), wanted):
         line = " ".join(line.split())
         if not line:
             continue
@@ -710,6 +764,10 @@ class Host(object):
         """Where a processed folder goes: a new folder inside this one."""
         return os.path.join(BASE_DIR, "saved")
 
+    def model_dir(self):
+        """Where the detector's models are kept: text_fix in the host's models folder."""
+        return os.path.join(BASE_DIR, "models")
+
     def allows_folders(self):
         """Reading a folder named on the page is let only to a host that is not reached from
         other computers."""
@@ -729,7 +787,7 @@ def answer_options(host):
     except Exception:  # ControlNet is an extra: the editor works without it
         controlnets = []
     return 200, {"fonts": fonts, "samplers": host.samplers(), "canBlend": host.can_blend(), "host": host.name,
-                 "controlnets": controlnets, "presets": load_presets(),
+                 "controlnets": controlnets, "presets": load_presets(), "models": models_state(),
                  "settings": settings, "defaults": {"look": LOOK_DEFAULTS, "model": MODEL_DEFAULTS},
                  "limits": LIMITS}
 
@@ -791,7 +849,29 @@ def answer_pick(body):
         selection = session.resolve(recipe)
     if selection is None:
         return 200, {"recipe": None, "selection": None}
-    return 200, {"recipe": recipe, "selection": describe(selection)}
+    # What the old letters say, as a start for the new text (empty when reading is off).
+    return 200, {"recipe": recipe, "selection": describe(selection), "reading": reading_for(session.rgb, selection)}
+
+
+def answer_models(body, host):
+    """The detector's models: what is here, and fetching the ones a choice needs."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("action") == "download":
+        choice = body.get("choice")
+        if choice not in neural.NEEDS:
+            return 400, {"error": "No such detector."}
+        if not neural.available():
+            return 400, {"error": "onnxruntime is not installed in this host's Python."}
+        neural.download(choice)
+    return 200, models_state()
+
+
+def models_state():
+    sizes = {choice: sum(neural.MODELS[name][2] for name in names if not neural.present(name))
+             for choice, names in neural.NEEDS.items()}
+    return {"onnx": neural.available(), "ready": {choice: neural.ready(choice) for choice in neural.NEEDS},
+            "missing": sizes, "download": neural.download_state(), "inUse": search_in_use(),
+            "folder": neural.model_dir()}
 
 
 def answer_resolve(body):
@@ -1059,6 +1139,7 @@ POSTS = {
 
 def register(app, host):
     """Add the routes to the FastAPI app of an A1111-family host."""
+    neural.set_model_dir(host.model_dir())
     from fastapi import Request
     from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
     from starlette.concurrency import run_in_threadpool
@@ -1119,6 +1200,11 @@ def register(app, host):
         body = await body_of(request)
         return reply(await run_in_threadpool(answer_batch, body, host))
 
+    @app.post(PREFIX + "/models")
+    async def models(request: Request):
+        body = await body_of(request)
+        return reply(await run_in_threadpool(answer_models, body, host))
+
     def add_post(path, function):
         async def route(request: Request):
             body = await body_of(request)
@@ -1141,6 +1227,7 @@ def register_aiohttp(routes, host=None):
     from aiohttp import web as aio
 
     host = host or Host()
+    neural.set_model_dir(host.model_dir())
     static = PREFIX + "/static"
     dist = os.path.realpath(os.path.join(BASE_DIR, "ui", "dist"))
 
@@ -1211,6 +1298,10 @@ def register_aiohttp(routes, host=None):
     @routes.post(PREFIX + "/batch")
     async def batch(request):
         return reply(await threaded(answer_batch, await body_of(request), host))
+
+    @routes.post(PREFIX + "/models")
+    async def models(request):
+        return reply(await threaded(answer_models, await body_of(request), host))
 
     def add_post(path, function):
         async def route(request):
