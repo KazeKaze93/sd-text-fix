@@ -73,7 +73,7 @@ python -m pytest tests -q -rs
 | `test_web.py` | The server without a host: what the page sends is checked, the routes on one image, variants and choosing, prompt cleaning, settings and presets (in a temporary folder), the list of replacements, a whole folder with a stand-in `Host`. |
 | `test_neural.py` | The fallback without the detector's models; with them (`TEXT_FIX_MODELS`, or `models/text_fix` of the WebUI the extension sits in), finding and reading. |
 
-`tests/pytest.ini` makes `tests/` pytest's root: the repository's own `__init__.py` is ComfyUI's entry point and must not be collected. GitHub Actions (`.github/workflows/tests.yml`) runs the tests on Python 3.9 and 3.12 (the detector's tests skip there), builds the editor and fails when the committed `ui/dist` is not the build of `ui/src`.
+`tests/pytest.ini` makes `tests/` pytest's root: the repository's own `__init__.py` is ComfyUI's entry point and must not be collected. There is no CI: the whole suite is run by hand before a change is merged into `main`, together with `npm run build` when `ui/src` changed.
 
 A change to the core is also run on a few real images of different kinds and the results are looked at: thin and heavy text, light on dark and dark on light, text on a plate of its own, bent text, several lines. Changes to the editor are checked in a running host, in both the A1111 family and ComfyUI.
 
