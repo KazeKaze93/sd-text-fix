@@ -3,7 +3,7 @@
 ## Layout
 
 ```
-text_fix/            the core: core.py (find, erase, write), fonts.py; web.py (the server side of the editor)
+text_fix/            the core: core.py (find, erase, write), fonts.py, neural.py (the optional detector); web.py (the server side of the editor)
 ui/                  the editor: React + TypeScript + Tailwind; ui/dist is the build the hosts serve
 scripts/             AUTOMATIC1111 / Forge / reForge: routes, saving, the model pass, the gallery button
 javascript/          host page script: the icon under Generate, the button under the gallery, the editor's window
@@ -13,6 +13,7 @@ comfy_web/           ComfyUI page script: the Open editor button on the node
 __init__.py          ComfyUI entry point
 fonts/bundled/       the bundled fonts and their licenses
 docs/                this documentation and its pictures
+tests/               the tests (pytest)
 ```
 
 ## Constraints
@@ -60,9 +61,21 @@ Image.fromarray(text_fix.preview(rgb, [selection])).save("found.png")
 
 ## Checking a change
 
-There is no test suite yet. Before a change to the core is taken, it is run on a few images of different kinds and the results are looked at: thin text and bold text, light on dark and dark on light, text on a plate of its own, bent text, several lines. For each: what a click finds, what the search finds, and what is left after erasing.
+**Tests.** `tests/` runs with pytest in any Python that has the three packages and `pytest`, from the repository's folder:
 
-Changes to the editor are checked in a running host, in both: the A1111 family and ComfyUI. The routes can also be driven with FastAPI's `TestClient` and a stand-in `Host`, without a model.
+```
+python -m pytest tests -q -rs
+```
+
+| File | What it covers |
+|---|---|
+| `test_core.py` | The core on images drawn with a bundled font: finding (also a click on heavy letters), erasing, writing, line breaks, colors, outline, shadow, materials, shapes by hand, blocks, paths, warps, font matching. |
+| `test_web.py` | The server without a host: what the page sends is checked, the routes on one image, variants and choosing, prompt cleaning, settings and presets (in a temporary folder), the list of replacements, a whole folder with a stand-in `Host`. |
+| `test_neural.py` | The fallback without the detector's models; with them (`TEXT_FIX_MODELS`, or `models/text_fix` of the WebUI the extension sits in), finding and reading. |
+
+`tests/pytest.ini` makes `tests/` pytest's root: the repository's own `__init__.py` is ComfyUI's entry point and must not be collected. GitHub Actions (`.github/workflows/tests.yml`) runs the tests on Python 3.9 and 3.12 (the detector's tests skip there), builds the editor and fails when the committed `ui/dist` is not the build of `ui/src`.
+
+A change to the core is also run on a few real images of different kinds and the results are looked at: thin and heavy text, light on dark and dark on light, text on a plate of its own, bent text, several lines. Changes to the editor are checked in a running host, in both the A1111 family and ComfyUI.
 
 ## Git
 
