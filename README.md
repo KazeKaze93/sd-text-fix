@@ -130,7 +130,7 @@ The detector is used by `Find text`, the auto mode, a whole folder and the Comfy
 
 The auto mode is only as good as the search, which goes by looks alone: it can take a row of hair, an eye or a seam for a line of text and paint over it, and it often misses large, heavy lettering. Keep the image as generated, or look at the results before using them.
 
-**A whole folder.** The folder icon in the editor's top bar opens `A whole folder at once`: the path of a folder, and the same list of new texts. Every PNG, JPG and WebP in it gets the list, with the look of the side panel and, when asked, the model pass with the prompt each image carries. The results go into a new folder `textfix-<date>` in the host's output folder for images (ComfyUI: its output folder); the originals stay as they are. A folder can be named only when the host is reached from this computer alone (not with `--listen` or `--share`).
+**A whole folder.** The folder icon in the editor's top bar opens `A whole folder at once`: the path of a folder, and the same list of new texts. Every PNG, JPG and WebP in it gets the list, with the look of the side panel and, when asked, the model pass with the prompt each image carries. The results go into a new folder `textfix-<date>` in the host's output folder for images (ComfyUI: its output folder); the originals stay as they are. A folder can be named only when the host is reached from this computer alone (not with `--listen` or `--share`, and not through a tunnel or a proxy).
 
 ## Several lines at once
 
