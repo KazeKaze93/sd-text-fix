@@ -2,6 +2,7 @@
 # package, comfy_web/, fonts/ and the built editor in ui/dist; the rest is for the A1111
 # family or for people working on the code.
 docs/
+tests/
 scripts/
 javascript/
 style.css
