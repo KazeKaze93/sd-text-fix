@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import numpy as np
 from PIL import Image, PngImagePlugin
@@ -1098,6 +1099,15 @@ def answer_settings(body):
         return 500, {"error": "Could not keep the settings: %s" % error}
 
 
+def files_base():
+    # type: () -> str
+    """Where the A1111 family serves the page's files: by the path from its own folder, and by the
+    whole path when the extensions lie elsewhere (--data-dir). There the editor opened empty."""
+    if os.path.isfile(os.path.join("extensions", EXTENSION, "ui", "dist", "index.html")):
+        return "/file=extensions/%s/ui/dist" % EXTENSION
+    return "/file=%s/ui/dist" % quote(BASE_DIR.replace(os.sep, "/"), safe="/:")
+
+
 def ui_html(base=None):
     """The built page, with its relative asset addresses turned into addresses of the host.
 
@@ -1105,7 +1115,7 @@ def ui_html(base=None):
     """
     with io.open(os.path.join(BASE_DIR, "ui", "dist", "index.html"), encoding="utf-8") as handle:
         html = handle.read()
-    base = base or "/file=extensions/%s/ui/dist" % EXTENSION
+    base = base or files_base()
     stamp = str(int(time.time()))
 
     def swap(match):
