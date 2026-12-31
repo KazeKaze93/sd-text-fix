@@ -301,3 +301,13 @@ def test_folder_writes_new_images_and_keeps_the_originals(tmp_path):
     assert (source / "a.png").read_bytes() == original
     assert Image.open(os.path.join(state["output"], "a.png")).info["parameters"].startswith("a sign")
     assert host.passes and host.passes[0]["prompt"] == "wall"  # the image's own prompt, cleaned
+
+
+def test_the_page_finds_its_files_wherever_the_extensions_lie(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the host's folder; the extension lies in another, as with --data-dir
+    whole = "/file=%s/ui/dist/assets/index.js" % web.BASE_DIR.replace(os.sep, "/").replace(" ", "%20")
+    assert whole in web.ui_html()
+    inside = tmp_path / "extensions" / web.EXTENSION / "ui" / "dist"
+    inside.mkdir(parents=True)
+    (inside / "index.html").write_text("")
+    assert '"/file=extensions/%s/ui/dist/assets/index.js' % web.EXTENSION in web.ui_html()
